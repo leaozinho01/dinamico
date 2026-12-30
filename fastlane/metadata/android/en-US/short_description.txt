@@ -1,0 +1,1 @@
+Simple, fluid Portuguese web browser with mini apps and a secure password vault

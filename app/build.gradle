@@ -1,0 +1,65 @@
+// Dinâmico 2.0.32 — motor GeckoView (Firefox), para o login do
+// Google funcionar dentro do próprio navegador e as extensões rodarem pelo
+// suporte nativo a WebExtensions. Mesmo pacote e mesma assinatura das
+// versões anteriores: instala por cima sem perder configurações, favoritos,
+// histórico e senhas do cofre. Android 8.0+ (exigência do GeckoView atual).
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'br.lucas.navegadordinamico'
+    compileSdk 37
+
+    defaultConfig {
+        applicationId 'br.lucas.navegadordinamico'
+        minSdk 26
+        targetSdk 34
+        versionCode 39
+        versionName '2.0.32'
+    }
+
+    // Sem chave de assinatura no repositório: quem compila assina com a própria chave.
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            shrinkResources false
+            // Bibliotecas nativas comprimidas no APK (instala menor).
+            packagingOptions {
+                jniLibs {
+                    useLegacyPackaging true
+                }
+            }
+        }
+        debug {
+            packagingOptions {
+                jniLibs {
+                    useLegacyPackaging true
+                }
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    // APK universal: todas as arquiteturas num arquivo só, como pedido.
+    // (Splits por arquitetura deixariam o arquivo menor, mas aí seriam
+    // vários APKs; o Lucas pediu universal.)
+    splits {
+        abi {
+            enable false
+        }
+    }
+}
+
+dependencies {
+    // Motor GeckoView oficial da Mozilla (todas as arquiteturas).
+    implementation 'org.mozilla.geckoview:geckoview:162.0.20261218144139'
+    implementation 'androidx.core:core:1.15.0'
+    // Reconhecimento de fala no aparelho para dublar sem legenda.
+    implementation 'com.alphacephei:vosk-android:0.3.75'
+}

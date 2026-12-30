@@ -1,0 +1,1 @@
+Fixed blank pages: shortcuts and typed addresses now draw the page on screen, with automatic recovery if a site does not paint.

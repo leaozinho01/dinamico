@@ -1,0 +1,137 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="br.lucas.navegadordinamico">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Chave de acesso (passkey/WebAuthn) desligada na 2.0.5: sem as
+         permissões do Credential Manager e com a preferência do motor
+         desligada, a página de login do Google não dispara a consulta
+         automática que derrubava o navegador. Login por senha normal. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Sobreposição de tela (2.0.15), pedida pelo Lucas: só para a
+         Angel mostrar o progresso flutuante enquanto guia o envio no
+         WhatsApp, depois do "Permitir agora" dele. Ele ativa e desliga
+         nas Configurações do Android ("Aparecer sobre outros
+         aplicativos"); sem ativar, nada é desenhado por cima. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" android:mimeType="application/zip" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" android:mimeType="application/octet-stream" />
+        </intent>
+    </queries>
+
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.location.gps" android:required="false" />
+
+    <application
+        android:label="Dinâmico"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:theme="@style/Theme.NavegadorDinamico"
+        android:allowBackup="false"
+        android:usesCleartextTraffic="true"
+        android:hardwareAccelerated="true"
+        android:supportsRtl="true"
+        android:extractNativeLibs="true">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+            </intent-filter>
+            <!-- Comandos da Angel (2.0.9): link especial do próprio
+                 navegador. Só anda com a permissão do Lucas ativada e
+                 com o toque de confirmação na tela; nunca escondido. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="navegadordinamico" android:host="angel" />
+            </intent-filter>
+            <!-- 2.0.24: mesmo link sem exigir o host, para o toque no
+                 link abrir aqui mesmo se o outro aplicativo montar o
+                 endereço de outro jeito. Quem valida ação, texto e
+                 destino é a análise do comando, com confirmação. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="navegadordinamico" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".ErroActivity"
+            android:exported="false"
+            android:launchMode="singleTop" />
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="br.lucas.navegadordinamico.arquivos"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/arquivos" />
+        </provider>
+
+        <service
+            android:name=".ServicoMidia"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
+        <!-- Acessibilidade da Angel (2.0.15): caminho que clica e
+             escreve de verdade no WhatsApp do painel quando a parte
+             interna da página não responde. Só dentro deste
+             aplicativo, só depois do "Permitir agora" dele vendo o
+             texto exato, só na conversa dele com ele mesmo. Ele ativa
+             e desliga nas Configurações de acessibilidade. -->
+        <service
+            android:name=".AngelAcessibilidadeService"
+            android:exported="true"
+            android:label="@string/acessibilidade_angel_nome"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/acessibilidade_angel" />
+        </service>
+    </application>
+</manifest>

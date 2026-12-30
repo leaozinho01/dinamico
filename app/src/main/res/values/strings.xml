@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="acessibilidade_angel_nome">Angel no Dinâmico</string>
+    <string name="acessibilidade_angel_descricao">Permite à Angel clicar na conversa com você mesmo, escrever o texto exato que você aprovou tocando em Permitir agora e tocar em Enviar no WhatsApp do painel; e, com o Teclado da Angel, digitar o texto aprovado no campo que você tocar em outro aplicativo, sem tocar em enviar (no WhatsApp, só na conversa com você mesmo). Não lê suas outras conversas. Você pode desligar quando quiser.</string>
+</resources>

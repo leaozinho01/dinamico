@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Opções da Extensão de Exemplo</title>
+<style>
+  body { font-family: sans-serif; margin: 0; padding: 20px; background: #F2F4F8; color: #17233B; }
+  h1 { font-size: 20px; } p { font-size: 15px; line-height: 1.5; }
+  button { padding: 12px 20px; border: 0; border-radius: 16px; font-size: 15px;
+           font-weight: bold; color: #fff; background: #C0392B; }
+</style>
+</head>
+<body>
+<h1>⚙️ Opções da Extensão de Exemplo</h1>
+<p id="visitas">Carregando…</p>
+<button id="zerar">Zerar o contador de visitas</button>
+<script>
+function mostrar() {
+  chrome.storage.local.get({ visitas: 0 }, function (dados) {
+    document.getElementById('visitas').textContent =
+      'Páginas visitadas até agora: ' + (dados.visitas || 0);
+  });
+}
+document.getElementById('zerar').addEventListener('click', function () {
+  chrome.storage.local.set({ visitas: 0 }, mostrar);
+});
+mostrar();
+</script>
+</body>
+</html>

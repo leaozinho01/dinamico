@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Acessibilidade da Angel (2.0.15): só dentro do próprio Navegador
+     Dinâmico, só depois do "Permitir agora" do Lucas vendo o texto
+     exato, só para clicar na conversa dele com ele mesmo, escrever
+     esse texto e tocar em Enviar no WhatsApp do painel. Não lê outras
+     conversas. Ele desliga quando quiser nas Configurações.
+     2.0.23: sem packageNames para o Teclado da Angel digitar, só
+     depois do "Permitir agora" vendo o texto exato, no campo que ele
+     tocar em outro aplicativo (WhatsApp só na conversa dele com ele
+     mesmo), uma vez, nunca tocando em enviar. Sem armar, não faz
+     nada em aplicativo nenhum. -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeViewFocused|typeViewTextChanged|typeViewClicked"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows"
+    android:canPerformGestures="true"
+    android:canRetrieveWindowContent="true"
+    android:description="@string/acessibilidade_angel_descricao"
+    android:notificationTimeout="100"
+ />

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.NavegadorDinamico" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:colorPrimary">#1B4FBC</item>
+        <item name="android:colorPrimaryDark">#123B8F</item>
+        <item name="android:colorAccent">#FF8A00</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:statusBarColor">#123B8F</item>
+        <item name="android:navigationBarColor">#123B8F</item>
+    </style>
+</resources>

@@ -1,0 +1,1 @@
+Correção da página em branco: atalhos e endereços digitados agora desenham a página na tela, com recuperação automática se algum site não desenhar.

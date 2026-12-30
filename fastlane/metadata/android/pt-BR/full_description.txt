@@ -1,0 +1,9 @@
+O Dinâmico é um navegador Android simples, prático, fluido e fácil de usar, todo em português brasileiro, baseado no motor GeckoView (o motor do Firefox, da Mozilla).
+
+Barra de baixo perto do polegar, atalhos na página inicial com imagem de fundo da galeria, mini aplicativos (WhatsApp, YouTube Music, Spotify, Telegram, Instagram, Facebook, Gmail, Muse e os seus), abas e aba anônima, favoritos, histórico e downloads.
+
+Busca com vários motores, Startpage como padrão também na aba anônima. Extensões WebExtensions com selo de compatibilidade. Login do Google dentro do próprio navegador.
+
+Cofre de senhas criptografado com digital/PIN, criar senha forte e preenchimento automático do Android (Bitwarden e outros). Temas claros e escuros, preto AMOLED, cor dinâmica e modo escuro de página legível.
+
+Vídeo em segundo plano com play/pausa na notificação e dublagem opcional para português. Privacidade de verdade (LGPD): dados só no aparelho, sem rastreador nem propaganda, cópia de segurança protegida por senha e aviso contra sites de golpe.

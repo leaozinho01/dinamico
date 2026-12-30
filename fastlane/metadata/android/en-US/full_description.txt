@@ -1,0 +1,9 @@
+Dinamico is a simple, practical, fluid and easy-to-use Android web browser, fully in Brazilian Portuguese, based on the GeckoView engine (the Firefox engine, by Mozilla).
+
+Bottom bar near your thumb, home-screen shortcuts with a gallery background image, mini apps (WhatsApp, YouTube Music, Spotify, Telegram, Instagram, Facebook, Gmail, Muse and your own), tabs and private tabs, bookmarks, history and downloads.
+
+Search with several engines, Startpage by default also in private tabs. WebExtensions with a compatibility badge. Google sign-in inside the browser itself.
+
+Encrypted password vault with fingerprint/PIN, strong password generator and Android autofill (Bitwarden and others). Light and dark themes, true AMOLED black, dynamic color and a readable page dark mode.
+
+Background video with play/pause in the notification and optional dubbing into Portuguese. Real privacy (LGPD): data only on the device, no trackers or ads of ours, password-protected backup and scam-site warnings.

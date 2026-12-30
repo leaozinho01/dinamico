@@ -1,0 +1,16 @@
+#aviso-extensao-exemplo {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  z-index: 2147483647;
+  background: #1B4FBC;
+  color: #ffffff;
+  font-family: sans-serif;
+  font-size: 15px;
+  font-weight: bold;
+  text-align: center;
+  padding: 12px 16px;
+  border-radius: 16px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+}
