@@ -7,7 +7,7 @@ prazo: a revisão é feita por voluntários.
 
 ## O que já está conforme
 
-- Código-fonte público neste repositório, licença livre (MIT).
+- Código-fonte público neste repositório, licença livre (GPL-3.0-or-later).
 - Sem propaganda, sem rastreador nosso, dados só no aparelho.
 - Descrições e changelogs em `fastlane/metadata/android/` (pt-BR e en-US).
 
@@ -49,7 +49,7 @@ prazo: a revisão é feita por voluntários.
 
 - Nome: Dinâmico
 - Pacote: br.lucas.navegadordinamico
-- Licença: MIT
+- Licença: GPL-3.0-or-later
 - Código: https://github.com/leaozinho01/dinamico
 - Descrição: navegador Android em português brasileiro baseado em
   GeckoView, com mini aplicativos, cofre de senhas criptografado,

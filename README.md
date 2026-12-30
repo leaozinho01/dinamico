@@ -75,7 +75,11 @@ de aprovação nem de prazo.
 
 ## Licença
 
-MIT — veja [LICENSE](LICENSE). O motor GeckoView é da Mozilla (MPL-2.0) e as
+Copyright (C) 2026 Lucas dos Santos Soares.
+
+GNU General Public License v3.0 ou posterior (GPL-3.0-or-later) — veja
+[LICENSE](LICENSE). Quem usar ou modificar o código precisa manter o código
+aberto sob a mesma licença. O motor GeckoView é da Mozilla (MPL-2.0) e as
 demais bibliotecas mantêm as licenças dos seus autores. Ícones de plataformas
 de terceiros nos atalhos pertencem aos respectivos donos e servem só para
 identificar o site.
