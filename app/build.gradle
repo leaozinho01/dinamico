@@ -1,4 +1,4 @@
-// Dinâmico 2.0.32 — motor GeckoView (Firefox), para o login do
+// Dinâmico 2.0.42 — motor GeckoView (Firefox), para o login do
 // Google funcionar dentro do próprio navegador e as extensões rodarem pelo
 // suporte nativo a WebExtensions. Mesmo pacote e mesma assinatura das
 // versões anteriores: instala por cima sem perder configurações, favoritos,
@@ -15,8 +15,8 @@ android {
         applicationId 'br.lucas.navegadordinamico'
         minSdk 26
         targetSdk 34
-        versionCode 39
-        versionName '2.0.32'
+        versionCode 49
+        versionName '2.0.42'
     }
 
     // Sem chave de assinatura no repositório: quem compila assina com a própria chave.

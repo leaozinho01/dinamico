@@ -117,6 +117,8 @@ public class MainActivity extends Activity {
     private static final int REQ_PERMISSAO_WEB = 111;
     private static final int REQ_CHAVE_ACESSO = 112;
     private static final int REQ_CAMERA_SITE = 113;
+    private static final int REQ_CAPTURA_DUBLAGE = 120;
+    private static final int REQ_MIC_DUBLAGE = 121;
     private Runnable midiaAposPermissaoOk;
     private Runnable midiaAposPermissaoNegado;
 
@@ -150,6 +152,7 @@ public class MainActivity extends Activity {
     private static final long SESSAO_ATUAL = System.currentTimeMillis();
 
     private SharedPreferences prefs;
+    private boolean modoSeguro = false; // 2.0.36: abertura leve pós-queda
     // 2.0.24: comando da Angel aguardando a tela ficar em primeiro
     // plano. Na 2.0.23 o link abria o navegador na tela inicial e a
     // confirmação não aparecia: o diálogo era pedido logo no
@@ -186,6 +189,9 @@ public class MainActivity extends Activity {
     private TextView btnAbasContador;
     private Button btnDublar;
     private TextView legendaDublagem;
+    private TextView statusDublagem;
+    private LinearLayout barraExtensoesFixadas;
+    private final Map<String, WebExtension.Action> acoesExtensoes = new java.util.concurrent.ConcurrentHashMap<>();
     private final List<TextView> botoesTopo = new ArrayList<>();
 
     private static class Aba {
@@ -282,12 +288,24 @@ public class MainActivity extends Activity {
         try {
             iniciarNavegador(savedInstanceState);
         } catch (Throwable erro) {
-            mostrarErroDeAbertura(erro);
+            // 2.0.42: uma segunda chance do jeito leve (modo
+            // seguro) antes de qualquer tela de erro.
+            RegistroErro.gravar(this, erro);
+            try {
+                getSharedPreferences("navegador_dinamico", MODE_PRIVATE)
+                        .edit().putBoolean("modo_seguro", true)
+                        .putBoolean("abertura_pendente", false).commit();
+                abas.clear();
+                iniciarNavegador(savedInstanceState);
+            } catch (Throwable erro2) {
+                mostrarErroDeAbertura(erro2);
+            }
         }
     }
 
     /** Tela simples se algo falhar na abertura: nunca fecha calado. */
     private void mostrarErroDeAbertura(Throwable erro) {
+        try { RegistroErro.gravar(this, erro); } catch (Throwable i) { }
         try {
             LinearLayout caixa = new LinearLayout(this);
             caixa.setOrientation(LinearLayout.VERTICAL);
@@ -341,6 +359,28 @@ public class MainActivity extends Activity {
 
     private void iniciarNavegador(Bundle savedInstanceState) {
         prefs = getSharedPreferences("navegador_dinamico", MODE_PRIVATE);
+        // 2.0.36: a 2.0.35 fechava LOGO AO ABRIR no aparelho do Lucas
+        // (queda nativa libxul/libnss3). A primeira abertura desta
+        // versão já entra leve (modo seguro), com aviso e botão para
+        // voltar ao normal — nada é apagado.
+        if (!prefs.getBoolean("abertura_leve_2036", false)) {
+            prefs.edit().putBoolean("abertura_leve_2036", true)
+                    .putBoolean("modo_seguro", true).commit();
+        }
+        // 2.0.41: a causa dos fechamentos foi corrigida na 2.0.37
+        // (manifesto mesclado). Quem ficou preso no modo seguro
+        // (sem extensões, sem dublagem, texto estranho) volta ao
+        // normal uma vez, sem apagar nada.
+        if (!prefs.getBoolean("migracao_2041_normal", false)) {
+            prefs.edit().putBoolean("migracao_2041_normal", true)
+                    .putBoolean("modo_seguro", false)
+                    .putBoolean("abertura_pendente", false)
+                    .putInt("aberturas_falhas_seguidas", 0).commit();
+        }
+        modoSeguro = RegistroErro.aoAbrir(prefs);
+        // Se ficar aberto 45 s, a abertura foi estável: zera o vigia.
+        new android.os.Handler(android.os.Looper.getMainLooper())
+                .postDelayed(() -> RegistroErro.aberturaEstavel(prefs), 45000);
         migrarStartpagePadrao();
         cofre = new CofreSenhas(this);
         ServicoMidia.controlador = new ServicoMidia.Controlador() {
@@ -357,19 +397,31 @@ public class MainActivity extends Activity {
         // reaproveita a aba/mini aplicativo do mesmo site, em vez de
         // abrir outra sessão pesada do mesmo site (foi o que fez a
         // página do WhatsApp fechar sozinha no print de 21:28).
-        boolean restaurou = restaurarAbasSalvas();
-        if (urlInicial != null && ComandoAngel.ehComandoAngel(urlInicial)) {
-            if (!restaurou) novaAba(HOME, true);
-            enfileirarComandoAngel(urlInicial);
-        } else if (urlInicial != null) {
-            abrirLinkDeFora(urlInicial);
-        } else if (!restaurou) {
-            novaAba(HOME, true);
+        boolean restaurou = false;
+        try {
+            restaurou = !modoSeguro && restaurarAbasSalvas();
+            if (urlInicial != null && ComandoAngel.ehComandoAngel(urlInicial)) {
+                if (!restaurou) novaAba(HOME, true);
+                enfileirarComandoAngel(urlInicial);
+            } else if (urlInicial != null) {
+                abrirLinkDeFora(urlInicial);
+            } else if (!restaurou) {
+                novaAba(HOME, true);
+            }
+        } catch (Throwable erroAbertura) {
+            // 2.0.42: restaurar abas/extensões religadas na 2.0.41
+            // derrubou a abertura no aparelho do Lucas (tela "Ops").
+            // Agora qualquer tropeço aqui só registra e abre a
+            // página inicial — nunca a tela de erro, nada apagado.
+            RegistroErro.gravar(this, erroAbertura);
+            try { if (abas.isEmpty()) novaAba(HOME, true); }
+            catch (Throwable ignorado) { }
         }
         // Com comando da Angel esperando confirmação, nenhum outro
         // aviso compete pela tela nesta abertura: boas-vindas, pedido
         // de notificação e aviso de erro anterior ficam para a
         // próxima abertura normal (nada é apagado nem marcado visto).
+        try {
         if (filaComandosAngel.isEmpty() && !executandoComandoAngel) {
             if (!prefs.getBoolean("boas_vindas_vistas", false)) {
                 mostrarBoasVindas();
@@ -378,11 +430,56 @@ public class MainActivity extends Activity {
             }
             mostrarUltimoErroSeHouver();
         }
-        if (prefs.getBoolean("atualizacao_automatica", true)) procurarAtualizacao(false);
-        if (prefs.getBoolean("dublagem_lembrar", false)
+        if (!modoSeguro && prefs.getBoolean("atualizacao_automatica", true)) procurarAtualizacao(false);
+        if (!modoSeguro && prefs.getBoolean("dublagem_lembrar", false)
                 && prefs.getBoolean("dublagem_traducao_consentida", false)) {
             dublagemLigada = true;
+            idiomaReconhecimento = prefs.getString(
+                    "dublagem_idioma_reconhecimento", "en");
+            // 2.0.35: voz e reconhecedor só carregam quando o vídeo
+            // tocar/ligar de verdade, nunca na abertura do app.
+            atualizarStatusDublagem("ligada, esperando o vídeo tocar", null);
         }
+        } catch (Throwable erroAvisos) {
+            RegistroErro.gravar(this, erroAvisos);
+        }
+        if (modoSeguro) mostrarAvisoModoSeguro();
+    }
+
+    /** Modo seguro: abertura leve, sem apagar nada, com volta ao normal. */
+    private void mostrarAvisoModoSeguro() {
+        uiSeguro(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            new AlertDialog.Builder(MainActivity.this)
+                    .setTitle("Modo seguro 🛟")
+                    .setMessage("O navegador estava fechando logo ao abrir, "
+                            + "então abri do jeito leve: sem extensões, sem "
+                            + "dublagem e sem restaurar as abas de antes. "
+                            + "Suas coisas continuam guardadas: favoritos, "
+                            + "histórico, senhas e logins não foram apagados."
+                            + "\n\nNavegue um pouco assim. Quando quiser, "
+                            + "toque em \"Voltar ao normal\" para religar "
+                            + "tudo. Se fechar de novo no normal, ele volta "
+                            + "sozinho para este modo seguro.")
+                    .setPositiveButton("Continuar no modo seguro", null)
+                    .setNegativeButton("Voltar ao normal", (d, w) -> {
+                        RegistroErro.sairModoSeguro(prefs);
+                        reiniciarProcesso();
+                    })
+                    .show();
+        });
+    }
+
+    /** Reinicia o processo para o motor nascer com os ajustes novos. */
+    private void reiniciarProcesso() {
+        try {
+            Intent i = new Intent(this, MainActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            startActivity(i);
+        } catch (Throwable ignorado) { }
+        android.os.Process.killProcess(android.os.Process.myPid());
+        System.exit(0);
     }
 
     /** Aviso do erro da vez ANTERIOR (não é um erro novo): mostra uma vez
@@ -1861,6 +1958,13 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStop() {
+        super.onStop();
+        // Saiu limpo para segundo plano: abertura estável, zera o vigia.
+        if (prefs != null) RegistroErro.aberturaEstavel(prefs);
+    }
+
+    @Override
     protected void onDestroy() {
         if (servicoMidiaLigado) pararServicoMidia();
         super.onDestroy();
@@ -1929,24 +2033,62 @@ public class MainActivity extends Activity {
                             ? GeckoRuntimeSettings.COLOR_SCHEME_DARK
                             : GeckoRuntimeSettings.COLOR_SCHEME_SYSTEM)
                     .loginAutofillEnabled(false)
-                    .extensionsWebAPIEnabled(true)
-                    .extensionsProcessEnabled(true)
+                    // Modo seguro: sem extensões (nem embutidas) e sem o
+                    // processo de extensões — abertura o mais leve possível.
+                    .extensionsWebAPIEnabled(!modoSeguro)
+                    .extensionsProcessEnabled(!modoSeguro)
                     .globalPrivacyControlEnabled(true)
+                    // DNS-over-HTTPS desligado: a queda era em thread de
+                    // rede/cripto do motor (libnss3); DNS normal do
+                    // aparelho é o caminho estável aqui.
+                    .trustedRecursiveResolverMode(5)
+                    .enterpriseRootsEnabled(false)
                     .contentBlocking(new org.mozilla.geckoview.ContentBlocking.Settings.Builder()
-                            .safeBrowsing(org.mozilla.geckoview.ContentBlocking.SafeBrowsing.DEFAULT)
+                            .safeBrowsing(modoSeguro
+                                    ? org.mozilla.geckoview.ContentBlocking.SafeBrowsing.NONE
+                                    : org.mozilla.geckoview.ContentBlocking.SafeBrowsing.DEFAULT)
                             .antiTracking(org.mozilla.geckoview.ContentBlocking.AntiTracking.DEFAULT)
                             .build())
                     .forceUserScalableEnabled(true)
                     .doubleTapZoomingEnabled(true)
-                    .automaticFontSizeAdjustment(true);
+                    .automaticFontSizeAdjustment(true)
+                    // 2.0.42: sem ajustes de nitidez novos — a
+                    // configuração do motor volta a ser exatamente
+                    // a da 2.0.40, que abria normal no aparelho.
+                    .webFontsEnabled(true);
             if (arquivoConfigMotor != null) {
                 construtorAjustes.configFilePath(arquivoConfigMotor);
             }
             GeckoRuntimeSettings ajustes = construtorAjustes.build();
-            runtime = GeckoRuntime.create(this, ajustes);
+            try {
+                runtime = GeckoRuntime.create(this, ajustes);
+            } catch (Throwable erroMotor) {
+                // 2.0.42: se o motor tropeçar na criação, tenta de
+                // novo do jeito mais leve (sem extensões), em vez de
+                // derrubar a abertura inteira na tela de erro.
+                RegistroErro.gravar(this, erroMotor);
+                modoSeguro = true;
+                GeckoRuntimeSettings leves = new GeckoRuntimeSettings.Builder()
+                        .locales(new String[]{"pt-BR"})
+                        .loginAutofillEnabled(false)
+                        .extensionsWebAPIEnabled(false)
+                        .extensionsProcessEnabled(false)
+                        .trustedRecursiveResolverMode(5)
+                        .build();
+                runtime = GeckoRuntime.create(this, leves);
+            }
             desligarChaveAcessoNoMotor();
             aplicarCookiesMotor();
-            configurarExtensoes(runtime);
+            if (!modoSeguro) {
+                // Extensões embutidas só 2,5 s depois de o motor nascer:
+                // a abertura não disputa com instalação de extensão.
+                final GeckoRuntime rt = runtime;
+                new android.os.Handler(android.os.Looper.getMainLooper())
+                        .postDelayed(() -> {
+                            try { configurarExtensoes(rt); }
+                            catch (Throwable e) { RegistroErro.gravar(this, e); }
+                        }, 2500);
+            }
             configurarAutofill(runtime);
         }
         return runtime;
@@ -2514,6 +2656,27 @@ public class MainActivity extends Activity {
         FrameLayout.LayoutParams lpLeg = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
         lpLeg.setMargins(dp(12), 0, dp(12), dp(76));
         areaWeb.addView(legendaDublagem, lpLeg);
+        // Diagnóstico da dublagem (2.0.34): faixa pequena no topo do
+        // vídeo dizendo em que etapa ela está, para o Lucas conseguir
+        // me contar onde para quando não funciona.
+        statusDublagem = rotulo("", 13, Color.WHITE, true);
+        statusDublagem.setBackgroundColor(0xB31B4FBC);
+        statusDublagem.setGravity(Gravity.CENTER);
+        statusDublagem.setPadding(dp(10), dp(6), dp(10), dp(6));
+        statusDublagem.setVisibility(View.GONE);
+        FrameLayout.LayoutParams lpStatus = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
+        lpStatus.setMargins(dp(12), dp(8), dp(12), 0);
+        areaWeb.addView(statusDublagem, lpStatus);
+        if (dublagemLigada) atualizarStatusDublagem(null, null);
+        // Extensões fixadas (2.0.34, pedido do Lucas): ícones no
+        // canto superior direito, só das que ele escolher fixar.
+        barraExtensoesFixadas = new LinearLayout(this);
+        barraExtensoesFixadas.setOrientation(LinearLayout.HORIZONTAL);
+        barraExtensoesFixadas.setGravity(Gravity.CENTER_VERTICAL);
+        barraExtensoesFixadas.setVisibility(View.GONE);
+        FrameLayout.LayoutParams lpFix = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
+        lpFix.setMargins(0, dp(54), dp(8), 0);
+        areaWeb.addView(barraExtensoesFixadas, lpFix);
         btnDublar = botao("🎙️ Dublar em português", v -> mostrarDublagem());
         btnDublar.setVisibility(View.GONE);
         FrameLayout.LayoutParams lpDub = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
@@ -2961,6 +3124,8 @@ public class MainActivity extends Activity {
             aplicarAutofillAndroid();
             // legenda/botão de dublagem ficam por cima da página
             legendaDublagem.bringToFront();
+            statusDublagem.bringToFront();
+            barraExtensoesFixadas.bringToFront();
             btnDublar.bringToFront();
         }
     }
@@ -3144,9 +3309,9 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {}
     }
     private boolean restaurarAbasSalvas() {
+        boolean alguma = false;
         try {
             JSONArray arr = new JSONArray(prefs.getString("abas_salvas", "[]"));
-            boolean alguma = false;
             for (int i = 0; i < arr.length() && abas.size() < MAX_ABAS; i++) {
                 JSONObject o = arr.optJSONObject(i);
                 String url = o == null ? "" : o.optString("url");
@@ -3156,7 +3321,7 @@ public class MainActivity extends Activity {
                 }
             }
             return alguma;
-        } catch (Exception e) { return false; }
+        } catch (Throwable e) { return alguma; }
     }
     private void salvarAbas() {
         try {
@@ -4432,6 +4597,27 @@ public class MainActivity extends Activity {
     private final Set<String> hostsLiberadosGolpe = new HashSet<>();
     private void prepararExtensao(WebExtension ext) {
         if (ext.isBuiltIn) return;
+        ext.setActionDelegate(new WebExtension.ActionDelegate() {
+            @Override public void onBrowserAction(WebExtension e,
+                    GeckoSession sessao, WebExtension.Action acao) {
+                if (acao != null) acoesExtensoes.put(e.id, acao);
+                uiSeguro(() -> atualizarExtensoesFixadas());
+            }
+            @Override public void onPageAction(WebExtension e,
+                    GeckoSession sessao, WebExtension.Action acao) {
+                if (acao != null) acoesExtensoes.put(e.id, acao);
+                uiSeguro(() -> atualizarExtensoesFixadas());
+            }
+            @Override public GeckoResult<GeckoSession> onTogglePopup(
+                    WebExtension e, WebExtension.Action acao) {
+                return abrirPopupExtensao(e);
+            }
+            @Override public GeckoResult<GeckoSession> onOpenPopup(
+                    WebExtension e, WebExtension.Action acao) {
+                return abrirPopupExtensao(e);
+            }
+        });
+        uiSeguro(() -> atualizarExtensoesFixadas());
         ext.setDownloadDelegate(new WebExtension.DownloadDelegate() {
             @Override
             public GeckoResult<WebExtension.DownloadInitData> onDownload(
@@ -4481,20 +4667,106 @@ public class MainActivity extends Activity {
         tv.setPadding(dp(8), dp(3), dp(8), dp(3));
         return tv;
     }
+    /** Popup da extensão fixada abre numa janelinha sobre a página. */
+    private GeckoResult<GeckoSession> abrirPopupExtensao(WebExtension ext) {
+        if (isFinishing() || isDestroyed())
+            return GeckoResult.fromValue(null);
+        try {
+            GeckoSession sessao = new GeckoSession();
+            GeckoView vista = new GeckoView(this);
+            vista.setSession(sessao);
+            sessao.open(runtime);
+            new AlertDialog.Builder(this)
+                    .setTitle(ext.metaData != null ? ext.metaData.name : "Extensão")
+                    .setView(vista)
+                    .setNegativeButton("Fechar", (d, w) -> {
+                        try { sessao.close(); } catch (Exception ignored) { }
+                    }).show();
+            return GeckoResult.fromValue(sessao);
+        } catch (Throwable e) {
+            return GeckoResult.fromValue(null);
+        }
+    }
+
+    /**
+     * Barra das extensões fixadas no canto da tela (2.0.34): só
+     * aparece a extensão que o Lucas fixar, e só se o interruptor
+     * geral estiver ligado. Toque abre a ação da extensão; toque
+     * longo abre a lista de extensões para desfixar.
+     */
+    private void atualizarExtensoesFixadas() {
+        if (barraExtensoesFixadas == null) return;
+        if (runtime == null
+                || !prefs.getBoolean("extensoes_fixadas_mostrar", true)) {
+            barraExtensoesFixadas.setVisibility(View.GONE);
+            return;
+        }
+        runtime.getWebExtensionController().list().accept(lista -> uiSeguro(() -> {
+            barraExtensoesFixadas.removeAllViews();
+            int mostradas = 0;
+            for (WebExtension ext : lista) {
+                if (ext.isBuiltIn || ext.metaData == null || !ext.metaData.enabled) continue;
+                if (!prefs.getBoolean("extensao_fixada_" + ext.id, false)) continue;
+                mostradas++;
+                barraExtensoesFixadas.addView(botaoExtensaoFixada(ext));
+            }
+            barraExtensoesFixadas.setVisibility(
+                    mostradas > 0 ? View.VISIBLE : View.GONE);
+            if (mostradas > 0) barraExtensoesFixadas.bringToFront();
+        }), erro -> { });
+    }
+
+    private View botaoExtensaoFixada(WebExtension ext) {
+        String nome = ext.metaData == null || ext.metaData.name == null ? "Extensão" : ext.metaData.name;
+        android.widget.ImageButton botao = new android.widget.ImageButton(this);
+        botao.setContentDescription(nome);
+        botao.setBackground(fundoArredondado(0xE61B4FBC, 22));
+        botao.setPadding(dp(9), dp(9), dp(9), dp(9));
+        botao.setImageResource(android.R.drawable.ic_menu_compass);
+        botao.setColorFilter(Color.WHITE);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(44), dp(44));
+        lp.setMargins(dp(3), 0, dp(3), 0);
+        botao.setLayoutParams(lp);
+        WebExtension.Action acao = acoesExtensoes.get(ext.id);
+        if (acao != null && acao.icon != null) {
+            acao.icon.getBitmap(dp(26)).accept(bitmap -> uiSeguro(() -> {
+                if (bitmap != null) {
+                    botao.setImageBitmap(bitmap);
+                    botao.setColorFilter(null);
+                }
+            }), erro -> { });
+        }
+        botao.setOnClickListener(v -> {
+            WebExtension.Action a = acoesExtensoes.get(ext.id);
+            if (a != null) {
+                try { a.click(); return; } catch (Exception ignored) { }
+            }
+            if (ext.metaData != null && ext.metaData.optionsPageUrl != null && abaAtual != null)
+                carregarNaAba(abaAtual, ext.metaData.optionsPageUrl);
+            else Toast.makeText(this, nome + " está ativa. Segure o dedo para abrir as extensões.",
+                    Toast.LENGTH_LONG).show();
+        });
+        botao.setOnLongClickListener(v -> { mostrarExtensoes(); return true; });
+        return botao;
+    }
+
     private void mostrarExtensoes() {
         LinearLayout caixa = new LinearLayout(this); caixa.setOrientation(LinearLayout.VERTICAL);
         caixa.setPadding(dp(16), dp(8), dp(16), dp(8));
         caixa.addView(rotulo(SeloExtensao.legenda(), 13, 0xFF44506A, false));
+        caixa.addView(rotulo("📌 Extensões fixadas: fixe as que você quiser no canto superior direito da tela, para tocar nelas sem abrir este menu. Você escolhe quais, e pode desfixar quando quiser.", 14, 0xFF17233B, false));
+        caixa.addView(interruptor("Mostrar extensões fixadas no canto da tela",
+                "extensoes_fixadas_mostrar", true,
+                ligado -> atualizarExtensoesFixadas()));
         Button lojaFirefox = botao("🦊 Loja de extensões do Firefox", v -> {
             if (abaAtual != null) carregarNaAba(abaAtual, "https://addons.mozilla.org/pt-BR/android/");
         });
         caixa.addView(lojaFirefox);
-        Button lojaGoogle = botao("🛒 Loja de extensões do Google", v -> {
-            if (abaAtual != null) carregarNaAba(abaAtual, "https://chromewebstore.google.com/category/extensions");
-        });
-        caixa.addView(lojaGoogle);
-        caixa.addView(rotulo("Na loja do Google, baixe o arquivo da extensão (.crx ou .zip) e instale pelo botão abaixo. Extensões do Chrome são em grande parte compatíveis, mas nem toda extensão de computador roda no celular — o selo ao lado de cada uma diz a verdade antes de instalar.", 13, 0xFF44506A, false));
-        caixa.addView(botao("📦 Instalar extensão de arquivo (.crx, .zip ou .xpi)", v -> {
+        // 2.0.35 (pedido do Lucas): sem loja do Google/Chrome.
+        // O Dinâmico é baseado no Firefox/Gecko: só extensões do
+        // Firefox (addons.mozilla.org) ou arquivo .xpi.
+        caixa.addView(rotulo("Este navegador é baseado no Firefox: instale extensões da loja do Firefox acima, ou de um arquivo .xpi pelo botão abaixo. O selo ao lado de cada uma diz a verdade antes de instalar.", 13, 0xFF44506A, false));
+        caixa.addView(botao("📦 Instalar extensão de arquivo (.xpi)", v -> {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             i.setType("*/*"); i.addCategory(Intent.CATEGORY_OPENABLE);
             startActivityForResult(i, REQ_EXTENSAO);
@@ -4555,6 +4827,9 @@ public class MainActivity extends Activity {
                         .uninstall(ext).accept(x -> uiSeguro(() -> { dialogo.dismiss(); mostrarExtensoes(); }), erro -> uiSeguro(() -> Toast.makeText(this, "Não deu para remover essa extensão agora.", Toast.LENGTH_LONG).show())))
                 .setNegativeButton("Cancelar", null).show()));
         cartao.addView(botoes);
+        cartao.addView(interruptor("📌 Fixar na tela (canto superior direito)",
+                "extensao_fixada_" + ext.id, false,
+                ligado -> atualizarExtensoesFixadas()));
         return cartao;
     }
     /** Lê o arquivo escolhido, analisa o manifesto, mostra o selo e só instala com confirmação. */
@@ -5770,14 +6045,60 @@ public class MainActivity extends Activity {
 
     // ---------- dublagem em português ----------
     private android.speech.tts.TextToSpeech tts;
+    private VozEmbutida vozEmbutida; // 2.0.41: voz pt-BR dentro do app
     private boolean ttsPronto = false;
     private boolean dublagemLigada = false;
-    private WebExtension.Port portaDublagem;
+    private final java.util.List<WebExtension.Port> portasDublagem =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
     private final Map<String, String> cacheTraducoes = new LinkedHashMap<>();
     private String ultimaFalaDublada = "";
     private org.vosk.Model modeloVosk;
     private org.vosk.Recognizer reconhecedorVosk;
     private String idiomaReconhecimento = "en";
+    // 2.0.39: modo automático (qualquer idioma) ou específico.
+    private final Map<String, org.vosk.Model> modelosAuto =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, org.vosk.Recognizer> reconhecedoresAuto =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile String ultimoIdiomaDetectado = "";
+    private final java.util.Queue<String[]> filaDownloadsModelo =
+            new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private boolean modoAutomatico() {
+        return "auto".equals(prefs.getString(
+                "dublagem_modo_idioma", "auto"));
+    }
+    // 2.0.33: captura real do som (MediaProjection) + fila unica de
+    // reconhecimento + traducao em ordem + tom de voz aproximado.
+    private final java.util.concurrent.ExecutorService fioReconhecimento =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+    private final java.util.concurrent.ExecutorService fioTraducao =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+    private boolean capturaPedidaNestaSessao = false;
+    private boolean baixandoModelo = false;
+    private final java.util.Set<String> carregandoAuto =
+            java.util.Collections.synchronizedSet(
+                    new java.util.HashSet<>());
+    // 2.0.34: diagnóstico + correções de fluxo.
+    private String estadoDublagem = "desligada";
+    private String ultimoErroDublagem = "";
+    private long capturaUltimaTentativaEm = 0;
+    private boolean carregandoModelo = false;
+    private int geracaoModelo = 0;
+    private boolean tentouRecuperarModelo = false;
+    private volatile long ttsFalandoAte = 0;
+    private String falaPendenteTts = null;
+    private double tomPendenteTts = 0;
+    private boolean pendenteDaLegenda = true;
+    private final java.util.concurrent.atomic.AtomicInteger trechosPendentes =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private long ultimoStatusSomEm = 0;
+    private android.media.AudioFocusRequest focoAudioDublagem;
+    private long ultimaFalaLegendaEm = 0;
+    private long trechoInicioEm = 0;
+    private long ultimoSomEm = 0;
+    private final java.io.ByteArrayOutputStream trechoPcm =
+            new java.io.ByteArrayOutputStream();
+    private int falasFalando = 0;
 
     private WebExtension.MessageDelegate delegadoDublagem() {
         return new WebExtension.MessageDelegate() {
@@ -5789,13 +6110,16 @@ public class MainActivity extends Activity {
             }
             @Override
             public void onConnect(WebExtension.Port porta) {
-                portaDublagem = porta;
+                // Cada quadro (página e iframes) tem sua porta: o
+                // comando vai para TODOS. Antes só o último quadro
+                // recebia, e o vídeo de verdade podia nunca ligar.
+                portasDublagem.add(porta);
                 porta.setDelegate(new WebExtension.PortDelegate() {
                     @Override public void onPortMessage(Object mensagem, WebExtension.Port p) {
                         if (mensagem instanceof JSONObject) tratarMensagemDublagem((JSONObject) mensagem);
                     }
                     @Override public void onDisconnect(WebExtension.Port p) {
-                        if (portaDublagem == p) portaDublagem = null;
+                        portasDublagem.remove(p);
                     }
                 });
                 enviarComandoDublagem();
@@ -5807,46 +6131,116 @@ public class MainActivity extends Activity {
         uiSeguro(() -> {
             if (tipo.equals("video")) {
                 if (abaAtual != null) {
-                    abaAtual.temVideo = msg.optBoolean("temVideo");
+                    // Quadro sem vídeo não apaga o vídeo do quadro
+                    // principal (senão o botão sumia com o vídeo tocando).
+                    if (msg.optBoolean("temVideo")) abaAtual.temVideo = true;
                     btnDublar.setVisibility(abaAtual.temVideo ? View.VISIBLE : View.GONE);
+                    if (dublagemLigada && abaAtual.temVideo
+                            && msg.optBoolean("tocando")
+                            && !ServicoCapturaDublagem.capturando)
+                        prepararCapturaDublagem();
                 }
             } else if (tipo.equals("fala")) {
                 if (dublagemLigada) dublarFala(msg.optString("texto"), msg.optString("idioma", "en"));
             } else if (tipo.equals("audio")) {
                 if (dublagemLigada) reconhecerAudio(msg.optString("pcm"));
+            } else if (tipo.equals("legenda")) {
+                // Com legenda, ela manda; sem legenda, quem ouve e a captura.
             } else if (tipo.equals("semLegenda")) {
-                if (dublagemLigada) oferecerReconhecimentoVoz();
+                if (dublagemLigada && !ServicoCapturaDublagem.capturando)
+                    prepararCapturaDublagem();
             } else if (tipo.equals("audioProtegido")) {
-                if (dublagemLigada) Toast.makeText(this,
-                        "Este site protege o som do vídeo, então não dá para ouvir e dublar aqui. Se o vídeo tiver legenda, ative a legenda do site que a dublagem usa ela.",
-                        Toast.LENGTH_LONG).show();
+                if (dublagemLigada && !ServicoCapturaDublagem.capturando)
+                    prepararCapturaDublagem();
             } else if (tipo.equals("pausou")) {
                 if (tts != null) tts.stop();
+                if (vozEmbutida != null) vozEmbutida.parar();
             }
         });
     }
     private void enviarComandoDublagem() {
-        if (portaDublagem == null) return;
         try {
             JSONObject cmd = new JSONObject();
             cmd.put("comando", !dublagemLigada ? "desligar"
                     : dublagemPausadaPortugues ? "pausarPortugues" : "ligar");
-            cmd.put("volumeOriginal", prefs.getInt("dublagem_volume_original", 15) / 100.0);
-            cmd.put("reconhecerAudio", dublagemLigada && modeloVosk != null);
-            portaDublagem.postMessage(cmd);
+            cmd.put("volumeOriginal", prefs.getInt("dublagem_volume_original", 8) / 100.0);
+            cmd.put("reconhecerAudio", dublagemLigada && modeloVosk != null
+                    && Build.VERSION.SDK_INT < 29);
+            cmd.put("capturaAtiva", dublagemLigada
+                    && ServicoCapturaDublagem.capturando);
+            for (WebExtension.Port porta : portasDublagem) {
+                try { porta.postMessage(cmd); }
+                catch (Exception e) { portasDublagem.remove(porta); }
+            }
         } catch (Exception ignored) {}
     }
+
+    /** Comando direto para a página (abaixar/restaurar o original). */
+    private void enviarComandoPagina(String comando) {
+        try {
+            JSONObject cmd = new JSONObject();
+            cmd.put("comando", comando);
+            cmd.put("volumeOriginal",
+                    prefs.getInt("dublagem_volume_original", 8) / 100.0);
+            for (WebExtension.Port porta : portasDublagem) {
+                try { porta.postMessage(cmd); }
+                catch (Exception e) { portasDublagem.remove(porta); }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    /** Faixa de diagnóstico da dublagem na tela (2.0.34). */
+    private void atualizarStatusDublagem(String estado, String erro) {
+        if (estado != null) estadoDublagem = estado;
+        if (erro != null) ultimoErroDublagem = erro;
+        uiSeguro(() -> {
+            if (statusDublagem == null) return;
+            if (!dublagemLigada) {
+                statusDublagem.setVisibility(View.GONE);
+                return;
+            }
+            String texto = "🎙️ Dublagem: " + estadoDublagem
+                    + (ultimoIdiomaDetectado.isEmpty() ? ""
+                            : "  •  idioma: " + Dublagem.nomeIdioma(
+                                    ultimoIdiomaDetectado));
+            if (!ultimoErroDublagem.isEmpty())
+                texto += "  •  último erro: " + ultimoErroDublagem;
+            statusDublagem.setText(texto);
+            statusDublagem.setVisibility(View.VISIBLE);
+            statusDublagem.bringToFront();
+        });
+    }
     private void dublagemVideoTocando(boolean tocando) {
-        if (!tocando && tts != null && dublagemLigada) tts.stop();
+        if (!tocando && dublagemLigada) {
+            if (tts != null) tts.stop();
+            if (vozEmbutida != null) vozEmbutida.parar();
+        }
     }
     private void garantirTts() {
         if (tts != null) return;
+        try {
         tts = new android.speech.tts.TextToSpeech(this, estado -> {
             if (estado == android.speech.tts.TextToSpeech.SUCCESS) {
                 ttsPronto = true;
                 aplicarVozDublagem();
+                // Fala que chegou antes da voz ficar pronta não some.
+                if (falaPendenteTts != null && dublagemLigada) {
+                    String texto = falaPendenteTts;
+                    double tom = tomPendenteTts;
+                    boolean legenda = pendenteDaLegenda;
+                    falaPendenteTts = null;
+                    falarDublagem(texto, tom, legenda);
+                }
+            } else {
+                atualizarStatusDublagem("sem voz em português",
+                        "o serviço de voz do Android não abriu");
             }
         });
+        } catch (Throwable e) {
+            tts = null;
+            atualizarStatusDublagem("sem voz em português",
+                    "o serviço de voz do Android não abriu");
+        }
     }
     private List<android.speech.tts.Voice> vozesPortugues() {
         List<android.speech.tts.Voice> r = new ArrayList<>();
@@ -5855,30 +6249,249 @@ public class MainActivity extends Activity {
             for (android.speech.tts.Voice v : tts.getVoices())
                 if (v.getLocale() != null && "pt".equals(v.getLocale().getLanguage())) r.add(v);
         } catch (Exception ignored) {}
-        r.sort((a, b) -> a.getName().compareToIgnoreCase(b.getName()));
+        // Voz já instalada no aparelho primeiro: voz que precisa
+        // baixar na hora costuma falhar em silêncio.
+        r.sort((a, b) -> {
+            boolean aLocal = !a.getFeatures().contains(
+                    android.speech.tts.TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED);
+            boolean bLocal = !b.getFeatures().contains(
+                    android.speech.tts.TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED);
+            if (aLocal != bLocal) return aLocal ? -1 : 1;
+            return a.getName().compareToIgnoreCase(b.getName());
+        });
         return r;
     }
     private void aplicarVozDublagem() {
         if (tts == null || !ttsPronto) return;
+        // Uso de orientação: sai no volume de mídia do aparelho
+        // (audível) e a captura do som do vídeo só ouve mídia/jogo,
+        // então a própria dublagem não volta para o reconhecedor
+        // (era um eco que bagunçava tudo).
+        try {
+            tts.setAudioAttributes(new android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build());
+        } catch (Exception ignored) { }
         String escolhida = prefs.getString("dublagem_voz", "");
         boolean aplicada = false;
         for (android.speech.tts.Voice v : vozesPortugues())
             if (v.getName().equals(escolhida)) { tts.setVoice(v); aplicada = true; break; }
-        if (!aplicada) tts.setLanguage(new java.util.Locale("pt", "BR"));
+        if (!aplicada) {
+            int r = tts.setLanguage(new java.util.Locale("pt", "BR"));
+            if (r == android.speech.tts.TextToSpeech.LANG_MISSING_DATA
+                    || r == android.speech.tts.TextToSpeech.LANG_NOT_SUPPORTED)
+                atualizarStatusDublagem("sem voz em português instalada",
+                        "instale a voz em português nos ajustes do Android");
+        }
         tts.setSpeechRate(prefs.getInt("dublagem_velocidade", 100) / 100f);
     }
-    private void falarDublagem(String texto) {
-        garantirTts();
-        if (tts == null) return;
-        aplicarVozDublagem();
-        tts.speak(texto, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "dublagem");
+
+    /**
+     * Volume de mídia do aparelho zerado ou baixinho (sintoma do
+     * Lucas 30/12: zerou o som geral para ouvir só a dublagem e não
+     * ouvia nada). A voz dublada sai nesse volume: precisa avisar.
+     */
+    private boolean volumeAparelhoBaixo() {
+        try {
+            android.media.AudioManager am = (android.media.AudioManager)
+                    getSystemService(Context.AUDIO_SERVICE);
+            int atual = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC);
+            int maximo = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC);
+            return maximo > 0 && atual * 100 / maximo < 15;
+        } catch (Exception e) { return false; }
+    }
+
+    /** Abaixa o som do vídeo enquanto a dublagem fala (foco de áudio). */
+    private void pedirFocoDublagem() {
+        try {
+            android.media.AudioManager am = (android.media.AudioManager)
+                    getSystemService(Context.AUDIO_SERVICE);
+            if (Build.VERSION.SDK_INT >= 26) {
+                if (focoAudioDublagem == null)
+                    focoAudioDublagem = new android.media.AudioFocusRequest.Builder(
+                            android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                            .setAudioAttributes(new android.media.AudioAttributes.Builder()
+                                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                                    .build())
+                            .build();
+                am.requestAudioFocus(focoAudioDublagem);
+            }
+        } catch (Exception ignored) { }
+    }
+    private void soltarFocoDublagem() {
+        try {
+            android.media.AudioManager am = (android.media.AudioManager)
+                    getSystemService(Context.AUDIO_SERVICE);
+            if (Build.VERSION.SDK_INT >= 26 && focoAudioDublagem != null)
+                am.abandonAudioFocusRequest(focoAudioDublagem);
+        } catch (Exception ignored) { }
+    }
+    private void falarDublagem(String texto) { falarDublagem(texto, 0, true); }
+
+    /**
+     * Fala a tradução. Com tom estimado da voz original, escolhe voz
+     * feminina/masculina em português quando o aparelho tem as duas e
+     * ajusta a altura da voz: aproximação do tom, não clone da pessoa.
+     * Legenda usa QUEUE_FLUSH (a fala nova manda); voz reconhecida usa
+     * fila, sem cortar a anterior, e descarta fala velha demais.
+     */
+    private void falarDublagem(String texto, double tomHz, boolean daLegenda) {
+        if (!dublagemLigada) return;
+        if (!daLegenda && Dublagem.falaAtrasada(0, falasFalando)) return;
+        if (vozEmbutida == null) vozEmbutida = new VozEmbutida(this);
+        if (daLegenda) vozEmbutida.parar();
+        enviarComandoPagina("abaixarOriginal");
+        pedirFocoDublagem();
         if (prefs.getBoolean("dublagem_legenda_tela", true)) {
             legendaDublagem.setText(texto);
             legendaDublagem.setVisibility(View.VISIBLE);
+            legendaDublagem.bringToFront();
+        }
+        atualizarStatusDublagem("preparando a voz em português embutida…", null);
+        vozEmbutida.falar(texto,
+                prefs.getInt("dublagem_velocidade", 100) / 100f,
+                Math.max(0.5f, Math.min(1.0f,
+                        prefs.getInt("dublagem_volume_voz", 100) / 100f)),
+                new VozEmbutida.Ouvinte() {
+            @Override public void comecou() {
+                falasFalando++;
+                ttsFalandoAte = System.currentTimeMillis() + 30000;
+                atualizarStatusDublagem("falando em português"
+                        + (ultimoIdiomaDetectado.isEmpty() ? ""
+                                : " (" + Dublagem.nomeIdioma(
+                                        ultimoIdiomaDetectado)
+                                        + " detectado)"), null);
+            }
+            @Override public void terminou(boolean ok, String erro) {
+                if (falasFalando > 0) falasFalando--;
+                if (!ok && dublagemLigada) {
+                    // Reserva: voz do Android (pt-BR já instalada).
+                    atualizarStatusDublagem(
+                            "voz embutida falhou, usando a voz do Android",
+                            erro == null ? "" : erro);
+                    uiSeguro(() -> falarDublagemAndroid(
+                            texto, tomHz, daLegenda));
+                    return;
+                }
+                if (falasFalando == 0) {
+                    ttsFalandoAte = System.currentTimeMillis() + 350;
+                    enviarComandoPagina("restaurarOriginal");
+                    soltarFocoDublagem();
+                    if (dublagemLigada && ServicoCapturaDublagem.capturando)
+                        atualizarStatusDublagem("ouvindo o vídeo…", null);
+                    new android.os.Handler(android.os.Looper.getMainLooper())
+                            .postDelayed(() -> {
+                                if (falasFalando == 0 && legendaDublagem != null)
+                                    legendaDublagem.setVisibility(View.GONE);
+                            }, 1800);
+                }
+            }
+        });
+    }
+
+    /** Reserva antiga: voz do Android. A principal é a embutida. */
+    private void falarDublagemAndroid(String texto, double tomHz, boolean daLegenda) {
+        garantirTts();
+        if (tts == null || !dublagemLigada) return;
+        if (!ttsPronto) {
+            // Voz ainda abrindo: guarda a fala em vez de perder.
+            falaPendenteTts = texto;
+            tomPendenteTts = tomHz;
+            pendenteDaLegenda = daLegenda;
+            atualizarStatusDublagem("preparando a voz em português…", null);
+            return;
+        }
+        if (!daLegenda && Dublagem.falaAtrasada(0, falasFalando)) return;
+        aplicarVozDublagem();
+        if (tomHz > 0) {
+            boolean feminina = Dublagem.tomFeminino(tomHz);
+            for (android.speech.tts.Voice v : vozesPortugues()) {
+                String nome = Dublagem.nomeVozAmigavel(v.getName());
+                if (feminina == nome.startsWith("Voz feminina")) {
+                    tts.setVoice(v);
+                    break;
+                }
+            }
+            tts.setPitch(Dublagem.alturaTts(tomHz));
+        } else {
+            tts.setPitch(1.0f);
+        }
+        tts.setOnUtteranceProgressListener(
+                new android.speech.tts.UtteranceProgressListener() {
+            @Override public void onStart(String id) {
+                falasFalando++;
+                ttsFalandoAte = System.currentTimeMillis() + 30000;
+                atualizarStatusDublagem("falando em português"
+                            + (ultimoIdiomaDetectado.isEmpty() ? ""
+                                    : " (" + Dublagem.nomeIdioma(
+                                            ultimoIdiomaDetectado)
+                                            + " detectado)"), null);
+            }
+            @Override public void onDone(String id) { falaTerminou(); }
+            @Override public void onError(String id) {
+                atualizarStatusDublagem(null, "a voz falhou ao falar");
+                falaTerminou();
+            }
+            // Fala cortada pela próxima também termina a contagem:
+            // sem isto a fila travava e nada mais era falado.
+            @Override public void onStop(String id, boolean interrompida) {
+                falaTerminou();
+            }
+            private void falaTerminou() {
+                if (falasFalando > 0) falasFalando--;
+                if (falasFalando == 0) {
+                    ttsFalandoAte = System.currentTimeMillis() + 350;
+                    enviarComandoPagina("restaurarOriginal");
+                    soltarFocoDublagem();
+                    if (dublagemLigada && ServicoCapturaDublagem.capturando)
+                        atualizarStatusDublagem("ouvindo o vídeo…", null);
+                    // Legenda traduzida some um pouco depois de falada.
+                    new android.os.Handler(android.os.Looper.getMainLooper())
+                            .postDelayed(() -> {
+                                if (falasFalando == 0 && legendaDublagem != null)
+                                    legendaDublagem.setVisibility(View.GONE);
+                            }, 1800);
+                }
+            }
+        });
+        // 2.0.39: abaixa o original DE VERDADE na página enquanto a
+        // dublagem fala (o foco de áudio sozinho o motor ignorava e
+        // o Lucas não ouvia a voz dublada). A captura não perde nada:
+        // durante a fala dublada o reconhecimento já fica pausado.
+        enviarComandoPagina("abaixarOriginal");
+        pedirFocoDublagem();
+        if (volumeAparelhoBaixo())
+            atualizarStatusDublagem("falando, mas o volume do aparelho está zerado/baixinho: suba o volume, eu abaixo o vídeo sozinha", null);
+        android.os.Bundle parametrosVoz = new android.os.Bundle();
+        parametrosVoz.putFloat(
+                android.speech.tts.TextToSpeech.Engine.KEY_PARAM_VOLUME,
+                Math.max(0.5f, Math.min(1.0f,
+                        prefs.getInt("dublagem_volume_voz", 100) / 100f)));
+        int resultado = tts.speak(texto, daLegenda
+                ? android.speech.tts.TextToSpeech.QUEUE_FLUSH
+                : android.speech.tts.TextToSpeech.QUEUE_ADD,
+                parametrosVoz, "dublagem" + System.nanoTime());
+        if (resultado == android.speech.tts.TextToSpeech.ERROR)
+            atualizarStatusDublagem("a voz não conseguiu falar",
+                    "verifique a voz em português do Android");
+        if (daLegenda) falasFalando = Math.min(falasFalando, 1);
+        if (prefs.getBoolean("dublagem_legenda_tela", true)) {
+            legendaDublagem.setText(texto);
+            legendaDublagem.setVisibility(View.VISIBLE);
+            legendaDublagem.bringToFront();
         }
     }
     private boolean dublagemPausadaPortugues = false;
     private void dublarFala(String texto, String idioma) {
+        dublarFala(texto, idioma, 0, true);
+    }
+    private void dublarFala(String texto, String idioma, double tomHz,
+            boolean daLegenda) {
+        // Legenda e voz ao mesmo tempo duplicaria: a legenda manda.
+        if (!daLegenda
+                && System.currentTimeMillis() - ultimaFalaLegendaEm < 6000) return;
         String limpo = Dublagem.limparFala(texto);
         if (limpo.isEmpty() || limpo.equals(ultimaFalaDublada)) return;
         ultimaFalaDublada = limpo;
@@ -5888,6 +6501,7 @@ public class MainActivity extends Activity {
             if (!dublagemPausadaPortugues) {
                 dublagemPausadaPortugues = true;
                 if (tts != null) tts.stop();
+                if (vozEmbutida != null) vozEmbutida.parar();
                 legendaDublagem.setVisibility(View.GONE);
                 enviarComandoDublagem();
                 Toast.makeText(this, "Vídeo já em português, dublagem em pausa",
@@ -5900,42 +6514,136 @@ public class MainActivity extends Activity {
             dublagemPausadaPortugues = false;
             enviarComandoDublagem();
         }
+        if (daLegenda) ultimaFalaLegendaEm = System.currentTimeMillis();
+        atualizarStatusDublagem("traduzindo: \"" + (limpo.length() > 42
+                ? limpo.substring(0, 42) + "…" : limpo) + "\"", null);
         String chave = idioma + "|" + limpo;
         String guardada = cacheTraducoes.get(chave);
-        if (guardada != null) { falarDublagem(guardada); return; }
+        if (guardada != null) { falarDublagem(guardada, tomHz, daLegenda); return; }
         if (!prefs.getBoolean("dublagem_traducao_consentida", false)) return;
-        new Thread(() -> {
+        final long nasceuEm = System.currentTimeMillis();
+        fioTraducao.execute(() -> {
             String traduzida = traduzirTexto(limpo, idioma);
+            if (!Dublagem.traducaoValida(traduzida)) {
+                atualizarStatusDublagem("tradução não respondeu",
+                        "sem internet ou serviço de tradução fora do ar");
+                return;
+            }
             if (traduzida != null && !traduzida.isEmpty()) {
                 cacheTraducoes.put(chave, traduzida);
-                uiSeguro(() -> { if (dublagemLigada) falarDublagem(traduzida); });
+                if (cacheTraducoes.size() > 300) cacheTraducoes.clear();
+                long idade = System.currentTimeMillis() - nasceuEm;
+                if (!daLegenda && Dublagem.falaAtrasada(idade, 0)) return;
+                uiSeguro(() -> { if (dublagemLigada)
+                    falarDublagem(traduzida, tomHz, daLegenda); });
             }
-        }).start();
+        });
     }
-    /** Tradução gratuita: só o texto da legenda vai, com consentimento (LGPD). */
+    /**
+     * Tradução gratuita com detecção automática do idioma (qualquer
+     * país), serviço de reserva depois. Só o texto da fala vai, com
+     * consentimento (LGPD); o áudio nunca sai do aparelho.
+     */
     private String traduzirTexto(String texto, String idioma) {
+        try {
+            String origem = "auto";
+            if (idioma != null && !idioma.trim().isEmpty()) {
+                origem = idioma.trim().toLowerCase();
+                int traco = origem.indexOf('-');
+                if (traco > 0) origem = origem.substring(0, traco);
+                if (origem.equals("pt")) origem = "auto";
+            }
+            String url = "https://translate.googleapis.com/translate_a/single"
+                    + "?client=gtx&sl=" + origem + "&tl=pt&dt=t&q="
+                    + URLEncoder.encode(texto, "UTF-8");
+            java.net.HttpURLConnection c = (java.net.HttpURLConnection)
+                    new java.net.URL(url).openConnection();
+            c.setConnectTimeout(6000); c.setReadTimeout(6000);
+            c.setRequestProperty("User-Agent", "Mozilla/5.0");
+            if (c.getResponseCode() != 200) throw new Exception("http");
+            InputStream in = c.getInputStream();
+            ByteArrayOutputStream saida = new ByteArrayOutputStream();
+            byte[] buffer = new byte[4096]; int lidos;
+            while ((lidos = in.read(buffer)) > 0) saida.write(buffer, 0, lidos);
+            in.close();
+            JSONArray partes = new JSONArray(saida.toString("UTF-8"))
+                    .optJSONArray(0);
+            if (partes != null) {
+                StringBuilder junto = new StringBuilder();
+                for (int i = 0; i < partes.length(); i++) {
+                    JSONArray pedaco = partes.optJSONArray(i);
+                    if (pedaco != null) junto.append(pedaco.optString(0));
+                }
+                if (junto.length() > 0) return junto.toString();
+            }
+        } catch (Exception ignored) { }
         try {
             String par = Dublagem.parIdiomas(idioma);
             String url = "https://api.mymemory.translated.net/get?q="
                     + URLEncoder.encode(texto, "UTF-8") + "&langpair=" + par;
             java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
-            c.setConnectTimeout(8000); c.setReadTimeout(8000);
+            c.setConnectTimeout(4000); c.setReadTimeout(4000);
+            if (c.getResponseCode() != 200) return null;
             InputStream in = c.getInputStream();
             ByteArrayOutputStream saida = new ByteArrayOutputStream();
             byte[] buffer = new byte[4096]; int lidos;
             while ((lidos = in.read(buffer)) > 0) saida.write(buffer, 0, lidos);
             in.close();
             JSONObject resposta = new JSONObject(saida.toString("UTF-8"));
+            if (resposta.optInt("responseStatus", 200) != 200) return null;
             JSONObject dados = resposta.optJSONObject("responseData");
-            return dados == null ? null : dados.optString("translatedText");
+            String traduzida = dados == null ? null
+                    : dados.optString("translatedText");
+            // Aviso de cota não é tradução: nunca falar isso no vídeo.
+            return Dublagem.traducaoValida(traduzida) ? traduzida : null;
         } catch (Exception e) { return null; }
     }
     private void mostrarDublagem() {
         garantirTts();
+        // 2.0.38: abrir esta janela com a dublagem ligada já carrega
+        // o reconhecedor (antes ninguém chamava o carregamento aqui
+        // e o estado ficava "esperando o vídeo tocar" para sempre).
+        if (dublagemLigada) {
+            if (modoAutomatico()) garantirReconhecedoresAuto();
+            else carregarModeloVoskSeExistir();
+        }
         LinearLayout caixa = new LinearLayout(this); caixa.setOrientation(LinearLayout.VERTICAL);
         caixa.setPadding(dp(16), dp(8), dp(16), dp(8));
-        caixa.addView(rotulo("Duble vídeos de qualquer site para português: o navegador lê a legenda do vídeo, traduz e fala por cima com voz natural, abaixando o som original. Sem legenda, ele pode reconhecer a fala do próprio vídeo no aparelho, se você aceitar baixar o reconhecedor. A dublagem só liga quando você manda.", 14, 0xFF44506A, false));
+        caixa.addView(rotulo("Duble vídeos de qualquer site para português, inclusive sem legenda: o navegador ouve o som do próprio vídeo aqui no aparelho, reconhece a fala, traduz e fala por cima com voz em português em tom parecido com o da pessoa, abaixando o som original. O Android pede um \"Permitir\" para ouvir o som, a cada vez que a dublagem liga. A fala traduzida vem alguns segundos depois da original, e vídeo com proteção forte pode vir mudo. Só o texto reconhecido vai ao serviço de tradução; o áudio nunca sai do aparelho.", 14, 0xFF44506A, false));
         final AlertDialog[] dialogo = new AlertDialog[1];
+        caixa.addView(rotulo("Estado agora: " + estadoDublagem
+                + (ultimoErroDublagem.isEmpty() ? ""
+                        : "\nÚltimo erro: " + ultimoErroDublagem)
+                + "\nSom do vídeo sendo ouvido: "
+                + (ServicoCapturaDublagem.capturando
+                        ? "sim (" + (ServicoCapturaDublagem.bytesCapturados / 1024)
+                                + " KB de som recebidos)"
+                        : "não"
+                                + (ServicoCapturaDublagem.ultimoErroCaptura.isEmpty()
+                                        ? "" : " — " + ServicoCapturaDublagem.ultimoErroCaptura))
+                + "\nIdioma: " + (modoAutomatico()
+                        ? "automático (" + reconhecedoresAuto.size()
+                                + " idiomas prontos)"
+                        : "específico (" + Dublagem.nomeIdioma(
+                                idiomaReconhecimento) + ")")
+                + "\nReconhecedor de fala: "
+                + (modoAutomatico() && !reconhecedoresAuto.isEmpty()
+                        ? "pronto"
+                        : reconhecedorVosk != null ? "pronto"
+                        : baixandoModelo ? "baixando…"
+                        : carregandoModelo ? "baixado, carregando…"
+                        : pastaModeloValida(idiomaReconhecimento)
+                                ? "pronto no aparelho (carrega ao ligar a escuta)"
+                                : modeloEmbutido(idiomaReconhecimento)
+                                ? "embutido no aplicativo (prepara ao ligar a escuta)"
+                                : "ainda não baixado (baixa ao ligar a escuta)"),
+                14, 0xFF17233B, true));
+        caixa.addView(botao("▶ Testar dublagem", v -> testarDublagem()));
+        if (dublagemLigada && !ServicoCapturaDublagem.capturando)
+            caixa.addView(botao("🎙️ Ligar a escuta do som agora (Permitir)", v -> {
+                if (dialogo[0] != null) dialogo[0].dismiss();
+                prepararCapturaDublagem(true);
+            }));
         caixa.addView(botao(dublagemLigada ? "⏹️ Desligar dublagem" : "🎙️ Ligar dublagem neste vídeo", v -> {
             if (dublagemLigada) desligarDublagem();
             else ligarDublagem();
@@ -5945,10 +6653,79 @@ public class MainActivity extends Activity {
         caixa.addView(interruptor("Mostrar legenda traduzida na tela", "dublagem_legenda_tela", true, ligado -> {
             if (!ligado) legendaDublagem.setVisibility(View.GONE);
         }));
+        caixa.addView(rotulo("Idioma da fala do vídeo", 15, 0xFF17233B, true));
+        caixa.addView(botao((modoAutomatico() ? "● " : "○ ")
+                + "🌐 Automático (qualquer idioma)", v -> {
+            prefs.edit().putString("dublagem_modo_idioma", "auto").apply();
+            garantirReconhecedoresAuto();
+            Toast.makeText(this, "Automático ligado: eu reconheço o "
+                    + "idioma sozinha.", Toast.LENGTH_LONG).show();
+            if (dialogo[0] != null) dialogo[0].dismiss();
+            mostrarDublagem();
+        }));
+        caixa.addView(botao((!modoAutomatico() ? "● " : "○ ")
+                + "🎯 Um idioma específico: "
+                + Dublagem.nomeIdioma(idiomaReconhecimento), v -> {
+            oferecerReconhecimentoVoz();
+        }));
+        caixa.addView(rotulo("No automático eu ouço em inglês, espanhol "
+                + "e português (e qualquer outro idioma já baixado) e "
+                + "escolho sozinha o que a pessoa está falando. Com "
+                + "legenda, qualquer idioma é reconhecido. Os "
+                + "reconhecedores de inglês, espanhol e português já vêm dentro do aplicativo, e o áudio "
+                + "nunca sai do aparelho.", 13, 0xFF44506A, false));
+        caixa.addView(rotulo("🔊 Volume da dublagem", 15, 0xFF17233B, true));
+        android.widget.SeekBar volumeVoz = new android.widget.SeekBar(this);
+        volumeVoz.setMax(50);
+        volumeVoz.setProgress(prefs.getInt("dublagem_volume_voz", 100) - 50);
+        volumeVoz.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(android.widget.SeekBar sb, int prog, boolean u) {
+                prefs.edit().putInt("dublagem_volume_voz", prog + 50).apply();
+            }
+            public void onStartTrackingTouch(android.widget.SeekBar sb) {}
+            public void onStopTrackingTouch(android.widget.SeekBar sb) {
+                testarDublagem();
+            }
+        });
+        caixa.addView(volumeVoz);
         caixa.addView(rotulo("Voz da dublagem (português)", 15, 0xFF17233B, true));
+        caixa.addView(rotulo("✅ Voz em português embutida no Dinâmico: pronta, não precisa instalar nada. A voz do Android abaixo é só reserva.", 14, 0xFF1B6B2A, false));
         List<android.speech.tts.Voice> vozes = vozesPortugues();
-        if (vozes.isEmpty()) {
-            caixa.addView(rotulo("Este aparelho ainda não tem voz em português instalada. Instale em Ajustes do Android → Acessibilidade → Saída de texto para voz → instalar dados de voz em português. Depois volte aqui.", 14, 0xFF8A5A00, false));
+        boolean temVozInstalada = false;
+        for (android.speech.tts.Voice v : vozes)
+            if (!v.getFeatures().contains(android.speech.tts.TextToSpeech
+                    .Engine.KEY_FEATURE_NOT_INSTALLED))
+                temVozInstalada = true;
+        // 2.0.41: a voz pt-BR do Lucas JÁ estava instalada (8,9 MB
+        // em "Seus idiomas"); a detecção antiga olhava antes de o
+        // motor abrir e dizia que não tinha. Agora confere também
+        // isLanguageAvailable e nunca afirma sem o motor pronto.
+        if (!temVozInstalada && tts != null && ttsPronto) {
+            try {
+                int disp = tts.isLanguageAvailable(
+                        new java.util.Locale("pt", "BR"));
+                if (disp >= android.speech.tts.TextToSpeech
+                        .LANG_AVAILABLE) temVozInstalada = true;
+            } catch (Exception ignored) { }
+        }
+        if (!ttsPronto) {
+            caixa.addView(rotulo("Voz do Android (reserva): verificando… abra esta janela de novo daqui a pouco para ver.", 13, 0xFF44506A, false));
+        } else if (!temVozInstalada) {
+            caixa.addView(rotulo("Este aparelho ainda não tem voz em português instalada, e sem ela a dublagem não consegue falar. Toque no botão abaixo: o Android abre direto a instalação da voz em português, grátis. Depois volte aqui.", 14, 0xFF8A5A00, false));
+            caixa.addView(botao("⬇️ Instalar voz em português agora", v -> {
+                try {
+                    Intent instalar = new Intent(android.speech.tts
+                            .TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA);
+                    startActivity(instalar);
+                } catch (Exception e) {
+                    try { startActivity(new Intent(
+                            "com.android.settings.TTS_SETTINGS")); }
+                    catch (Exception e2) { Toast.makeText(this,
+                            "Abra os Ajustes do Android e procure "
+                            + "\"texto para voz\".",
+                            Toast.LENGTH_LONG).show(); }
+                }
+            }));
             caixa.addView(botao("Abrir ajustes de voz do Android", v -> {
                 try { startActivity(new Intent("com.android.settings.TTS_SETTINGS")); }
                 catch (Exception e) { Toast.makeText(this, "Abra os Ajustes do Android e procure \"texto para voz\".", Toast.LENGTH_LONG).show(); }
@@ -5989,9 +6766,9 @@ public class MainActivity extends Activity {
             public void onStopTrackingTouch(android.widget.SeekBar s) {}
         });
         caixa.addView(velocidade);
-        caixa.addView(rotulo("Som original ao fundo", 15, 0xFF17233B, true));
+        caixa.addView(rotulo("Som original enquanto a dublagem fala (bem baixinho = ouve melhor a dublagem)", 15, 0xFF17233B, true));
         android.widget.SeekBar volume = new android.widget.SeekBar(this);
-        volume.setMax(60); volume.setProgress(prefs.getInt("dublagem_volume_original", 15));
+        volume.setMax(60); volume.setProgress(prefs.getInt("dublagem_volume_original", 8));
         volume.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(android.widget.SeekBar s, int p, boolean u) {
                 prefs.edit().putInt("dublagem_volume_original", p).apply(); enviarComandoDublagem();
@@ -6004,6 +6781,63 @@ public class MainActivity extends Activity {
         ScrollView rolagem = new ScrollView(this); rolagem.addView(caixa);
         dialogo[0] = new AlertDialog.Builder(this).setTitle("🎙️ Dublar em português")
                 .setView(rolagem).setNegativeButton("Fechar", null).show();
+    }
+    /**
+     * Teste de cada etapa da dublagem (2.0.34): voz em português fala
+     * uma frase, tradução responde, reconhecedor e captura conferidos.
+     * Mostra o resultado etapa por etapa para saber onde para.
+     */
+    private void testarDublagem() {
+        garantirTts();
+        StringBuilder r = new StringBuilder();
+        // 2.0.41: a voz principal é a embutida; o teste fala com ela.
+        boolean eraLigada = dublagemLigada;
+        dublagemLigada = true;
+        falarDublagem("Teste da dublagem do Dinâmico. Se você está ouvindo esta frase, a voz em português embutida funciona.", 0, true);
+        if (!eraLigada) dublagemLigada = false;
+        r.append("🔊 Voz em português embutida: falando agora (não depende de instalar voz no Android).\n");
+        int vozes = vozesPortugues().size();
+        r.append(!ttsPronto
+                ? "🔊 Voz do Android (reserva): verificando…\n"
+                : vozes > 0
+                ? "🔊 Voz do Android (reserva): " + vozes + " voz(es) em português no aparelho.\n"
+                : "🔊 Voz do Android (reserva): não encontrada, mas a embutida cobre.\n");
+        if (dublagemLigada) carregarModeloVoskSeExistir();
+        r.append(pastaModeloValida(idiomaReconhecimento)
+                ? "🗣️ Reconhecedor de fala (" + idiomaReconhecimento + "): pronto"
+                        + (reconhecedorVosk != null ? " e carregado.\n"
+                                : carregandoModelo ? ", carregando agora…\n"
+                                : " (carrega ao ligar a escuta).\n")
+                : modeloEmbutido(idiomaReconhecimento)
+                ? "🗣️ Reconhecedor de fala (" + idiomaReconhecimento + "): embutido no aplicativo; prepara sozinho ao ligar a escuta, sem baixar nada.\n"
+                : "🗣️ Reconhecedor de fala (" + idiomaReconhecimento + "): ainda não baixado; baixa sozinho ao ligar a escuta.\n");
+        r.append("📌 Estado da dublagem: " + estadoDublagem
+                + (ultimoErroDublagem.isEmpty() ? "\n"
+                        : " (último erro: " + ultimoErroDublagem + ")\n"));
+        r.append(volumeAparelhoBaixo()
+                ? "🔈 Volume do aparelho: ZERADO/baixinho. Suba o volume para ouvir a dublagem; o som do vídeo eu abaixo sozinha.\n"
+                : "🔈 Volume do aparelho: ok.\n");
+        r.append(ServicoCapturaDublagem.capturando
+                ? "🎙️ Escuta do som do vídeo: ligada agora.\n"
+                : dublagemLigada
+                        ? "🎙️ Escuta do som do vídeo: DESLIGADA. Toque em \"Ligar a escuta do som agora\" e depois em Permitir.\n"
+                        : "🎙️ Escuta do som do vídeo: desligada (ligue a dublagem primeiro).\n");
+        r.append("🌐 Tradução: testando…");
+        AlertDialog dialogo = new AlertDialog.Builder(this)
+                .setTitle("▶ Teste da dublagem")
+                .setMessage(r.toString())
+                .setPositiveButton("Fechar", null).show();
+        new Thread(() -> {
+            String traduzida = traduzirTexto("hello, this is a test of the dubbing", "en");
+            String fim = Dublagem.traducaoValida(traduzida)
+                    ? "🌐 Tradução: funciona (\"hello, this is a test of the dubbing\" virou \"" + traduzida + "\")."
+                    : "🌐 Tradução: NÃO respondeu. Verifique a internet.";
+            uiSeguro(() -> {
+                if (dialogo.isShowing())
+                    dialogo.setMessage(r.toString().replace(
+                            "🌐 Tradução: testando…", fim));
+            });
+        }).start();
     }
     private void ligarDublagem() {
         if (!prefs.getBoolean("dublagem_traducao_consentida", false)) {
@@ -6021,16 +6855,135 @@ public class MainActivity extends Activity {
     private void ligarDublagemDeVerdade() {
         dublagemLigada = true;
         ultimaFalaDublada = "";
+        ultimoErroDublagem = "";
+        capturaUltimaTentativaEm = 0; // pedido da pessoa: pede na hora
+        idiomaReconhecimento = prefs.getString(
+                "dublagem_idioma_reconhecimento", "en");
         garantirTts();
-        carregarModeloVoskSeExistir();
+        if (modoAutomatico()) garantirReconhecedoresAuto();
+        else carregarModeloVoskSeExistir();
         enviarComandoDublagem();
-        Toast.makeText(this, "🎙️ Dublagem ligada. Toque no vídeo para tocar.", Toast.LENGTH_LONG).show();
+        atualizarStatusDublagem(volumeAparelhoBaixo()
+                ? "ligando… mas o volume do aparelho está zerado/baixinho: suba o volume, eu abaixo o vídeo sozinha"
+                : "ligando…", null);
+        prepararCapturaDublagem(true);
+        Toast.makeText(this, "🎙️ Dublagem ligada. Toque no vídeo para tocar.",
+                Toast.LENGTH_LONG).show();
+    }
+
+    /**
+     * Deixa a captura pronta sozinha: baixa o reconhecedor uma vez se
+     * faltar, pede o microfone (exigência do Android para capturar,
+     * embora nada do microfone seja usado) e pede o "Permitir" de
+     * ouvir o som do próprio navegador. Sem a permissão, a dublagem
+     * continua só pela legenda, quando o vídeo tem legenda.
+     */
+    private void prepararCapturaDublagem() { prepararCapturaDublagem(false); }
+
+    private void prepararCapturaDublagem(boolean pedidoDaPessoa) {
+        if (!dublagemLigada || ServicoCapturaDublagem.capturando) return;
+        if (Build.VERSION.SDK_INT < 29) return; // reserva antiga na pagina
+        // 2.0.38: o reconhecedor NÃO trava mais o "Permitir". Antes,
+        // a escuta só era pedida depois de o modelo carregar; se o
+        // carregamento demorasse/travasse, o som nunca era ouvido e
+        // a tela ficava em "baixado, carregando" para sempre (print
+        // do Lucas 30/12 21:02). Agora baixa/carrega em paralelo e
+        // a captura começa já; o áudio só é reconhecido quando o
+        // reconhecedor ficar pronto.
+        if (modoAutomatico()) {
+            garantirReconhecedoresAuto();
+        } else if (!pastaModeloValida(idiomaReconhecimento)) {
+            baixarModeloVosk(Dublagem.modeloDoIdioma(idiomaReconhecimento));
+        } else if (reconhecedorVosk == null) {
+            carregarModeloVoskSeExistir();
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            if (!Dublagem.devePedirCaptura(capturaUltimaTentativaEm,
+                    System.currentTimeMillis(), pedidoDaPessoa)) return;
+            capturaUltimaTentativaEm = System.currentTimeMillis();
+            atualizarStatusDublagem("esperando a permissão que o Android pede…", null);
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},
+                    REQ_MIC_DUBLAGE);
+            return;
+        }
+        if (!Dublagem.devePedirCaptura(capturaUltimaTentativaEm,
+                System.currentTimeMillis(), pedidoDaPessoa)) return;
+        capturaUltimaTentativaEm = System.currentTimeMillis();
+        capturaPedidaNestaSessao = true;
+        try {
+            android.media.projection.MediaProjectionManager gerente =
+                    (android.media.projection.MediaProjectionManager)
+                    getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+            atualizarStatusDublagem("toque em Permitir para eu ouvir o vídeo", null);
+            startActivityForResult(gerente.createScreenCaptureIntent(),
+                    REQ_CAPTURA_DUBLAGE);
+        } catch (Exception e) {
+            atualizarStatusDublagem("não deu para pedir a escuta do som",
+                    "o Android recusou o pedido");
+            Toast.makeText(this, "Não deu para pedir a permissão de ouvir o "
+                    + "som do vídeo. A dublagem segue só pela legenda.",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void iniciarCapturaDublagem(int resultado, Intent dados) {
+        ServicoCapturaDublagem.ouvinte = new ServicoCapturaDublagem.Ouvinte() {
+            @Override public void audioCapturado(byte[] pcm, int bytes) {
+                reconhecerAudioCapturado(pcm, bytes);
+            }
+            @Override public void capturaParou(String motivo) {
+                capturaUltimaTentativaEm = System.currentTimeMillis();
+                uiSeguro(() -> {
+                    enviarComandoDublagem();
+                    atualizarStatusDublagem("escuta do som parada", motivo);
+                    if (dublagemLigada) Toast.makeText(MainActivity.this,
+                            "A escuta do som parou (" + motivo + "). "
+                            + "A dublagem segue só pela legenda, se tiver.",
+                            Toast.LENGTH_LONG).show();
+                });
+            }
+        };
+        Intent i = new Intent(this, ServicoCapturaDublagem.class)
+                .setAction(ServicoCapturaDublagem.ACAO_INICIAR)
+                .putExtra(ServicoCapturaDublagem.EXTRA_RESULTADO, resultado)
+                .putExtra(ServicoCapturaDublagem.EXTRA_DADOS, dados);
+        try {
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i);
+            else startService(i);
+        } catch (Throwable e) {
+            atualizarStatusDublagem("escuta do som não ligou",
+                    "o Android recusou iniciar a escuta");
+            return;
+        }
+        atualizarStatusDublagem("ouvindo o vídeo…", null);
+        // O servico marca capturando; avisa a pagina um instante depois.
+        new android.os.Handler(android.os.Looper.getMainLooper())
+                .postDelayed(() -> {
+                    enviarComandoDublagem();
+                    if (dublagemLigada && ServicoCapturaDublagem.capturando)
+                        atualizarStatusDublagem("ouvindo o vídeo…", null);
+                }, 800);
+    }
+
+    private void pararCapturaDublagem() {
+        try {
+            stopService(new Intent(this, ServicoCapturaDublagem.class));
+        } catch (Exception ignored) { }
+        capturaPedidaNestaSessao = false;
     }
     private void desligarDublagem() {
         dublagemLigada = false;
+        pararCapturaDublagem();
         dublagemPausadaPortugues = false;
+        falasFalando = 0;
+        ttsFalandoAte = 0;
+        falaPendenteTts = null;
+        soltarFocoDublagem();
         if (tts != null) tts.stop();
+        if (vozEmbutida != null) vozEmbutida.parar();
         legendaDublagem.setVisibility(View.GONE);
+        atualizarStatusDublagem("desligada", null);
         enviarComandoDublagem();
         Toast.makeText(this, "Dublagem desligada.", Toast.LENGTH_SHORT).show();
     }
@@ -6038,85 +6991,573 @@ public class MainActivity extends Activity {
     private File pastaModeloVosk(String idioma) {
         return new File(getFilesDir(), "vosk-modelo-" + idioma);
     }
-    private void carregarModeloVoskSeExistir() {
-        if (modeloVosk != null) return;
-        File pasta = pastaModeloVosk(idiomaReconhecimento);
-        if (!pasta.exists()) return;
-        new Thread(() -> {
-            try {
-                modeloVosk = new org.vosk.Model(pasta.getAbsolutePath());
-                reconhecedorVosk = new org.vosk.Recognizer(modeloVosk, 16000.0f);
-                uiSeguro(this::enviarComandoDublagem);
-            } catch (Exception ignored) {}
-        }).start();
+
+    /**
+     * Modelo baixado de verdade (2.0.34): download interrompido
+     * deixava a pasta criada pela metade e a dublagem travava para
+     * sempre achando que já tinha o reconhecedor.
+     */
+    private boolean pastaModeloValida(String idioma) {
+        return pastaValida(pastaModeloVosk(idioma));
     }
-    private void oferecerReconhecimentoVoz() {
-        if (modeloVosk != null) {
-            Toast.makeText(this, "Reconhecimento de fala já está pronto neste aparelho.", Toast.LENGTH_SHORT).show();
-            return;
+
+    private boolean pastaValida(File pasta) {
+        // 2.0.35: modelo incompleto carregado na biblioteca nativa
+        // pode derrubar o processo sem exceção Java. Só vale com
+        // todos os arquivos essenciais presentes e com tamanho.
+        String[][] essenciais = {
+            {"am/final.mdl", "1000000"}, {"conf/model.conf", "10"},
+            {"conf/mfcc.conf", "10"}, {"graph/HCLr.fst", "100000"},
+            {"graph/Gr.fst", "100000"}, {"ivector/final.ie", "10000"}};
+        for (String[] e : essenciais) {
+            File f = new File(pasta, e[0]);
+            if (!f.isFile() || f.length() <= Long.parseLong(e[1]))
+                return false;
         }
-        String[][] modelos = {
-                {"en", "Inglês", "vosk-model-small-en-us-0.15", "cerca de 40 MB"},
-                {"es", "Espanhol", "vosk-model-small-es-0.42", "cerca de 39 MB"},
-                {"fr", "Francês", "vosk-model-small-fr-0.22", "cerca de 41 MB"},
-                {"de", "Alemão", "vosk-model-small-de-0.15", "cerca de 45 MB"},
-        };
-        String[] nomes = new String[modelos.length];
-        for (int i = 0; i < modelos.length; i++) nomes[i] = modelos[i][1] + " (" + modelos[i][3] + ")";
-        new AlertDialog.Builder(this).setTitle("🗣️ Dublar sem legenda")
-                .setMessage("Este vídeo não tem legenda. Para dublar mesmo assim, o navegador reconhece a fala do próprio vídeo aqui no aparelho, sem enviar áudio para servidor.\n\nPara isso, baixe uma vez o reconhecedor do idioma do vídeo (gratuito, fica só neste telefone). Qual é o idioma do vídeo?")
-                .setItems(nomes, (d, qual) -> baixarModeloVosk(modelos[qual]))
-                .setNegativeButton("Agora não", null).show();
+        return true;
     }
-    private void baixarModeloVosk(String[] modelo) {
-        idiomaReconhecimento = modelo[0];
-        Toast.makeText(this, "Baixando reconhecedor de " + modelo[1] + " (" + modelo[3] + ")…", Toast.LENGTH_LONG).show();
+
+    private void carregarModeloVoskSeExistir() {
+        if (reconhecedorVosk != null || carregandoModelo) return;
+        File pasta = pastaModeloVosk(idiomaReconhecimento);
+        if (!pastaModeloValida(idiomaReconhecimento)) return;
+        carregandoModelo = true;
+        final int geracao = ++geracaoModelo;
+        // Vigia: carregamento que passa de 60 s não trava a dublagem
+        // para sempre; libera para tentar de novo e avisa na tela.
+        new android.os.Handler(android.os.Looper.getMainLooper())
+                .postDelayed(() -> {
+                    if (carregandoModelo && geracao == geracaoModelo
+                            && reconhecedorVosk == null) {
+                        carregandoModelo = false;
+                        atualizarStatusDublagem(
+                                "reconhecedor demorou demais para carregar",
+                                "toque em Ligar a escuta para tentar de novo");
+                    }
+                }, 60000);
         new Thread(() -> {
             try {
-                String url = "https://alphacephei.com/vosk/models/" + modelo[2] + ".zip";
-                java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
-                c.setConnectTimeout(20000); c.setReadTimeout(120000);
-                InputStream in = c.getInputStream();
-                java.util.zip.ZipInputStream zip = new java.util.zip.ZipInputStream(in);
-                File destino = pastaModeloVosk(modelo[0]);
-                java.util.zip.ZipEntry entrada;
-                byte[] buffer = new byte[16384];
-                while ((entrada = zip.getNextEntry()) != null) {
-                    String nome = entrada.getName();
-                    int barra = nome.indexOf('/');
-                    if (barra >= 0) nome = nome.substring(barra + 1);
-                    if (nome.isEmpty() || nome.contains("..")) continue;
-                    File arquivo = new File(destino, nome);
-                    if (entrada.isDirectory()) { arquivo.mkdirs(); continue; }
-                    arquivo.getParentFile().mkdirs();
-                    FileOutputStream out = new FileOutputStream(arquivo);
-                    int lidos;
-                    while ((lidos = zip.read(buffer)) > 0) out.write(buffer, 0, lidos);
-                    out.close();
-                }
-                zip.close(); in.close();
+                org.vosk.Model modelo = new org.vosk.Model(pasta.getAbsolutePath());
+                org.vosk.Recognizer reconhecedor =
+                        new org.vosk.Recognizer(modelo, 16000.0f);
+                modeloVosk = modelo;
+                reconhecedorVosk = reconhecedor;
+                carregandoModelo = false;
                 uiSeguro(() -> {
-                    Toast.makeText(this, "✅ Reconhecedor pronto. A dublagem sem legenda já pode funcionar.", Toast.LENGTH_LONG).show();
-                    carregarModeloVoskSeExistir();
+                    enviarComandoDublagem();
+                    if (dublagemLigada) prepararCapturaDublagem(true);
                 });
-            } catch (Exception e) {
-                uiSeguro(() -> Toast.makeText(this, "Não deu para baixar o reconhecedor. Verifique a internet e tente de novo.", Toast.LENGTH_LONG).show());
+            } catch (Throwable e) {
+                carregandoModelo = false;
+                modeloVosk = null;
+                reconhecedorVosk = null;
+                // Modelo quebrado: apaga e baixa de novo uma vez.
+                apagarPasta(pasta);
+                atualizarStatusDublagem("reconhecedor quebrado, baixando de novo",
+                        "o arquivo do reconhecedor estava incompleto");
+                if (!tentouRecuperarModelo) {
+                    tentouRecuperarModelo = true;
+                    uiSeguro(() -> baixarModeloVosk(
+                            Dublagem.modeloDoIdioma(idiomaReconhecimento)));
+                }
             }
         }).start();
     }
-    private void reconhecerAudio(String pcmBase64) {
-        if (reconhecedorVosk == null || pcmBase64 == null || pcmBase64.isEmpty()) return;
+    private void oferecerReconhecimentoVoz() {
+        String[][] modelos = Dublagem.MODELOS_RECONHECIMENTO;
+        String[] nomes = new String[modelos.length];
+        for (int i = 0; i < modelos.length; i++)
+            nomes[i] = (modelos[i][0].equals(idiomaReconhecimento) ? "● " : "○ ")
+                    + modelos[i][1] + " (" + modelos[i][3]
+                    + (pastaModeloValida(modelos[i][0])
+                            ? ", já baixado" : "") + ")";
+        // 2.0.38: lista própria rolável. Com setMessage+setItems o
+        // Android espremia a lista para fora da tela e só aparecia
+        // o texto e o "AGORA NÃO" (print do Lucas 30/12 21:02).
+        LinearLayout caixaIdiomas = new LinearLayout(this);
+        caixaIdiomas.setOrientation(LinearLayout.VERTICAL);
+        caixaIdiomas.setPadding(dp(16), dp(8), dp(16), dp(8));
+        caixaIdiomas.addView(rotulo("A dublagem reconhece a fala do vídeo aqui no "
+                + "aparelho, sem enviar áudio para servidor. Escolha "
+                + "o idioma que a pessoa está falando; o reconhecedor "
+                + "baixa uma vez, grátis, e fica só neste telefone. "
+                + "Com legenda, a tradução reconhece o idioma sozinha.",
+                14, 0xFF44506A, false));
+        final AlertDialog[] dialogoIdiomas = new AlertDialog[1];
+        for (int i = 0; i < nomes.length; i++) {
+            final int qual = i;
+            caixaIdiomas.addView(botao(nomes[i], v -> {
+                if (dialogoIdiomas[0] != null) dialogoIdiomas[0].dismiss();
+                    idiomaReconhecimento = modelos[qual][0];
+                    prefs.edit().putString("dublagem_idioma_reconhecimento",
+                            idiomaReconhecimento)
+                            .putString("dublagem_modo_idioma",
+                                    "especifico").apply();
+                    // Troca de idioma de verdade: fecha o modelo antigo.
+                    fioReconhecimento.execute(() -> {
+                        try { if (reconhecedorVosk != null) reconhecedorVosk.close(); }
+                        catch (Exception ignored) { }
+                        try { if (modeloVosk != null) modeloVosk.close(); }
+                        catch (Exception ignored) { }
+                        reconhecedorVosk = null; modeloVosk = null;
+                        uiSeguro(() -> {
+                            if (pastaModeloValida(idiomaReconhecimento))
+                                carregarModeloVoskSeExistir();
+                            else baixarModeloVosk(modelos[qual]);
+                        });
+                    });
+            }));
+        }
+        ScrollView rolagemIdiomas = new ScrollView(this);
+        rolagemIdiomas.addView(caixaIdiomas);
+        dialogoIdiomas[0] = new AlertDialog.Builder(this)
+                .setTitle("🗣️ Idioma da fala do vídeo")
+                .setView(rolagemIdiomas)
+                .setNegativeButton("Agora não", null).show();
+    }
+    /**
+     * 2.0.39 modo automático: carrega os reconhecedores dos idiomas
+     * automáticos (inglês, espanhol, português) e de qualquer outro
+     * já baixado; baixa os que faltam, um de cada vez, grátis.
+     */
+    private void garantirReconhecedoresAuto() {
+        java.util.LinkedHashSet<String> candidatos =
+                new java.util.LinkedHashSet<>();
+        for (String id : Dublagem.IDIOMAS_AUTOMATICOS) candidatos.add(id);
+        for (String[] m : Dublagem.MODELOS_RECONHECIMENTO)
+            if (pastaModeloValida(m[0])) candidatos.add(m[0]);
+        for (String id : candidatos) {
+            if (reconhecedoresAuto.containsKey(id)
+                    || carregandoAuto.contains(id)) continue;
+            if (!pastaModeloValida(id)) {
+                baixarModeloVosk(Dublagem.modeloDoIdioma(id));
+                continue;
+            }
+            final String idioma = id;
+            carregandoAuto.add(idioma);
+            new Thread(() -> {
+                try {
+                    org.vosk.Model modelo = new org.vosk.Model(
+                            pastaModeloVosk(idioma).getAbsolutePath());
+                    org.vosk.Recognizer rec =
+                            new org.vosk.Recognizer(modelo, 16000.0f);
+                    rec.setWords(true);
+                    modelosAuto.put(idioma, modelo);
+                    reconhecedoresAuto.put(idioma, rec);
+                    carregandoAuto.remove(idioma);
+                    atualizarStatusDublagem("ouvindo o vídeo (automático: "
+                            + reconhecedoresAuto.size()
+                            + " idiomas prontos)…", null);
+                } catch (Throwable e) {
+                    carregandoAuto.remove(idioma);
+                    apagarPasta(pastaModeloVosk(idioma));
+                    baixarModeloVosk(Dublagem.modeloDoIdioma(idioma));
+                }
+            }).start();
+        }
+    }
+
+    /** 2.0.41: inglês, espanhol e português vão DENTRO do APK. */
+    private boolean modeloEmbutido(String idioma) {
+        try {
+            String[] lista = getAssets().list("modelos");
+            if (lista == null) return false;
+            String nome = Dublagem.modeloDoIdioma(idioma)[2] + ".zip";
+            for (String n : lista) if (n.equals(nome)) return true;
+        } catch (Exception ignored) { }
+        return false;
+    }
+
+    private final java.util.Set<String> extraindoModelo =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+
+    /** Extrai o reconhecedor embutido (primeira vez) e carrega. */
+    private void extrairModeloEmbutido(String idioma) {
+        if (!extraindoModelo.add(idioma)) return;
+        atualizarStatusDublagem("preparando o reconhecedor de "
+                + Dublagem.nomeIdioma(idioma)
+                + " embutido (só na primeira vez)…", null);
         new Thread(() -> {
             try {
-                byte[] pcm = Base64.decode(pcmBase64, Base64.DEFAULT);
-                if (reconhecedorVosk.acceptWaveForm(pcm, pcm.length)) {
-                    JSONObject resultado = new JSONObject(reconhecedorVosk.getResult());
-                    String texto = resultado.optString("text");
-                    if (!texto.trim().isEmpty())
-                        uiSeguro(() -> dublarFala(texto, idiomaReconhecimento));
+                File temporaria = new File(getFilesDir(),
+                        "vosk-modelo-" + idioma + ".tmp");
+                apagarPasta(temporaria);
+                String nome = Dublagem.modeloDoIdioma(idioma)[2] + ".zip";
+                File zipTemp = new File(getFilesDir(),
+                        "vosk-modelo-" + idioma + ".zip");
+                try (InputStream in = getAssets().open("modelos/" + nome);
+                     FileOutputStream out = new FileOutputStream(zipTemp)) {
+                    byte[] buf = new byte[65536]; int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
                 }
-            } catch (Exception ignored) {}
+                descompactarModelo(zipTemp, temporaria);
+                zipTemp.delete();
+                if (!pastaValida(temporaria))
+                    throw new Exception("reconhecedor embutido incompleto");
+                File destino = pastaModeloVosk(idioma);
+                apagarPasta(destino);
+                if (!temporaria.renameTo(destino))
+                    throw new Exception("não deu para guardar o reconhecedor");
+                extraindoModelo.remove(idioma);
+                uiSeguro(() -> {
+                    atualizarStatusDublagem("reconhecedor de "
+                            + Dublagem.nomeIdioma(idioma)
+                            + " pronto, carregando…", null);
+                    if (modoAutomatico()) garantirReconhecedoresAuto();
+                    else carregarModeloVoskSeExistir();
+                });
+            } catch (Throwable e) {
+                extraindoModelo.remove(idioma);
+                atualizarStatusDublagem(
+                        "não deu para preparar o reconhecedor embutido",
+                        e.getMessage() == null ? "erro ao extrair"
+                                : e.getMessage());
+            }
         }).start();
+    }
+
+    private void baixarModeloVosk(String[] modelo) {
+        // Embutido no APK: nunca baixa, nunca fica preso no download.
+        if (modeloEmbutido(modelo[0])) {
+            extrairModeloEmbutido(modelo[0]);
+            return;
+        }
+        // Fila: no modo automático são vários modelos, um de cada vez.
+        for (String[] naFila : filaDownloadsModelo)
+            if (naFila[0].equals(modelo[0])) return;
+        filaDownloadsModelo.add(modelo);
+        processarFilaDownloadsModelo();
+    }
+
+    private void processarFilaDownloadsModelo() {
+        if (baixandoModelo) return;
+        String[] modelo = filaDownloadsModelo.poll();
+        if (modelo == null) return;
+        baixarModeloVoskDeVerdade(modelo);
+    }
+
+    /**
+     * 2.0.40: download que não fica preso no erro (print do Lucas
+     * 30/12 21:53, VPN ligada: "download incompleto"). Antes o zip
+     * era descompactado direto da rede: qualquer queda no meio
+     * jogava tudo fora e parava no erro, sem tentar de novo. Agora
+     * baixa o arquivo para o disco com retomada (Range: o servidor
+     * aceita), repete sozinho com espera crescente, confere o
+     * tamanho final e só então descompacta e valida os arquivos
+     * essenciais. Parcial corrompido é apagado e baixa do zero.
+     */
+    private void baixarModeloVoskDeVerdade(String[] modelo) {
+        if (baixandoModelo) return;
+        baixandoModelo = true;
+        Toast.makeText(this, "Baixando reconhecedor de " + modelo[1]
+                + " (" + modelo[3] + ")…", Toast.LENGTH_LONG).show();
+        atualizarStatusDublagem("baixando o reconhecedor de "
+                + modelo[1] + "…", null);
+        new Thread(() -> {
+            File parcial = new File(getFilesDir(),
+                    "vosk-modelo-" + modelo[0] + ".zip.part");
+            File temporaria = new File(getFilesDir(),
+                    "vosk-modelo-" + modelo[0] + ".tmp");
+            String url = "https://alphacephei.com/vosk/models/"
+                    + modelo[2] + ".zip";
+            Exception ultimoErro = null;
+            for (int rodada = 0; rodada < 2; rodada++) {
+                try {
+                    baixarArquivoComRetomada(url, parcial, modelo);
+                    apagarPasta(temporaria);
+                    descompactarModelo(parcial, temporaria);
+                    if (!pastaValida(temporaria))
+                        throw new Exception("reconhecedor incompleto");
+                    File destino = pastaModeloVosk(modelo[0]);
+                    apagarPasta(destino);
+                    if (!temporaria.renameTo(destino))
+                        throw new Exception(
+                                "não deu para guardar o reconhecedor");
+                    parcial.delete();
+                    uiSeguro(() -> {
+                        baixandoModelo = false;
+                        Toast.makeText(this, "✅ Reconhecedor de "
+                                + modelo[1] + " pronto.",
+                                Toast.LENGTH_LONG).show();
+                        atualizarStatusDublagem("reconhecedor de "
+                                + modelo[1] + " pronto, carregando…", null);
+                        if (modoAutomatico()) garantirReconhecedoresAuto();
+                        else carregarModeloVoskSeExistir();
+                        processarFilaDownloadsModelo();
+                    });
+                    return;
+                } catch (Exception e) {
+                    ultimoErro = e;
+                    apagarPasta(temporaria);
+                    // Zip que não abre/valida: parcial corrompido,
+                    // apaga e baixa do zero na próxima rodada.
+                    if (rodada == 0) parcial.delete();
+                }
+            }
+            final Exception erroFinal = ultimoErro;
+            uiSeguro(() -> {
+                baixandoModelo = false;
+                processarFilaDownloadsModelo();
+                atualizarStatusDublagem(
+                        "não deu para baixar o reconhecedor agora",
+                        "vou tentar de novo quando a dublagem ligar; "
+                        + "se a VPN estiver ligada, desligar pode ajudar");
+                Toast.makeText(this, "Não deu para baixar o reconhecedor "
+                        + "agora. Ele tenta de novo sozinho quando a "
+                        + "dublagem ligar.", Toast.LENGTH_LONG).show();
+            });
+        }).start();
+    }
+
+    /** Baixa com retomada e até 6 tentativas com espera crescente. */
+    private void baixarArquivoComRetomada(String url, File parcial,
+            String[] modelo) throws Exception {
+        Exception ultimo = null;
+        for (int tentativa = 1; tentativa <= 6; tentativa++) {
+            try {
+                long jaTem = parcial.isFile() ? parcial.length() : 0;
+                java.net.HttpURLConnection c = (java.net.HttpURLConnection)
+                        new java.net.URL(url).openConnection();
+                c.setConnectTimeout(20000);
+                c.setReadTimeout(60000);
+                c.setRequestProperty("User-Agent", "Mozilla/5.0");
+                if (jaTem > 0)
+                    c.setRequestProperty("Range", "bytes=" + jaTem + "-");
+                int codigo = c.getResponseCode();
+                long total;
+                boolean retomar;
+                if (codigo == 206) {
+                    retomar = true;
+                    String faixa = c.getHeaderField("Content-Range");
+                    total = -1;
+                    if (faixa != null && faixa.contains("/")) {
+                        try { total = Long.parseLong(
+                                faixa.substring(faixa.indexOf('/') + 1)
+                                        .trim()); }
+                        catch (Exception ignored) { }
+                    }
+                    if (total <= 0)
+                        total = jaTem + c.getContentLengthLong();
+                } else if (codigo == 200) {
+                    retomar = false; jaTem = 0;
+                    total = c.getContentLengthLong();
+                } else if (codigo == 416 && jaTem > 0) {
+                    return; // já baixou tudo antes
+                } else {
+                    throw new Exception("servidor respondeu " + codigo);
+                }
+                if (total > 0 && jaTem > total) { // parcial maior: lixo
+                    parcial.delete(); jaTem = 0; retomar = false;
+                    throw new Exception("parcial inválido, recomeçando");
+                }
+                long baixado = jaTem;
+                int ultimoPercentual = -10;
+                try (InputStream in = c.getInputStream();
+                        FileOutputStream out = new FileOutputStream(
+                                parcial, retomar)) {
+                    byte[] buffer = new byte[65536];
+                    int lidos;
+                    while ((lidos = in.read(buffer)) > 0) {
+                        out.write(buffer, 0, lidos);
+                        baixado += lidos;
+                        int percentual = Dublagem.percentualDownload(
+                                baixado, total);
+                        if (percentual >= ultimoPercentual + 5) {
+                            ultimoPercentual = percentual;
+                            atualizarStatusDublagem(
+                                    "baixando o reconhecedor de "
+                                    + modelo[1] + ": " + percentual + "%",
+                                    null);
+                        }
+                    }
+                }
+                if (total > 0 && baixado != total)
+                    throw new Exception("download incompleto ("
+                            + baixado + " de " + total + " bytes)");
+                return;
+            } catch (Exception e) {
+                ultimo = e;
+                if (tentativa == 6) break;
+                long espera = Dublagem.esperaNovaTentativaMs(tentativa);
+                atualizarStatusDublagem("a internet falhou baixando o "
+                        + "reconhecedor de " + modelo[1]
+                        + ", tentando de novo (" + (tentativa + 1)
+                        + " de 6)…", null);
+                try { Thread.sleep(espera); }
+                catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw ie;
+                }
+            }
+        }
+        throw ultimo == null ? new Exception("download falhou") : ultimo;
+    }
+
+    private void descompactarModelo(File zipArquivo, File temporaria)
+            throws Exception {
+        try (java.util.zip.ZipInputStream zip =
+                new java.util.zip.ZipInputStream(
+                        new java.io.FileInputStream(zipArquivo))) {
+            java.util.zip.ZipEntry entrada;
+            byte[] buffer = new byte[65536];
+            while ((entrada = zip.getNextEntry()) != null) {
+                String nome = entrada.getName();
+                int barra = nome.indexOf('/');
+                if (barra >= 0) nome = nome.substring(barra + 1);
+                if (nome.isEmpty() || nome.contains("..")) continue;
+                File arquivo = new File(temporaria, nome);
+                if (entrada.isDirectory()) { arquivo.mkdirs(); continue; }
+                arquivo.getParentFile().mkdirs();
+                try (FileOutputStream out =
+                        new FileOutputStream(arquivo)) {
+                    int lidos;
+                    while ((lidos = zip.read(buffer)) > 0)
+                        out.write(buffer, 0, lidos);
+                }
+            }
+        }
+    }
+
+    /** Reserva antiga (Android abaixo de 10): áudio vindo da página. */
+    private void reconhecerAudio(String pcmBase64) {
+        if (pcmBase64 == null || pcmBase64.isEmpty()) return;
+        try {
+            byte[] pcm = Base64.decode(pcmBase64, Base64.DEFAULT);
+            reconhecerAudioCapturado(pcm, pcm.length);
+        } catch (Exception ignored) { }
+    }
+
+    /**
+     * Reconhece a fala capturada numa fila única (o reconhecedor não
+     * aguenta vários fios ao mesmo tempo: era uma das causas da
+     * dublagem falhar). Fecha o trecho no silêncio ou em 5 segundos,
+     * para a tradução não atrasar demais da cena, e estima o tom da
+     * voz da pessoa para a voz em português acompanhar.
+     */
+    private void reconhecerAudioCapturado(byte[] pcm, int bytes) {
+        if (!dublagemLigada) return;
+        if (modoAutomatico() ? reconhecedoresAuto.isEmpty()
+                : reconhecedorVosk == null) return;
+        // Enquanto a dublagem fala, não reconhecer: senão ela ouve a
+        // própria voz em português e tenta dublar a dublagem.
+        if (System.currentTimeMillis() < ttsFalandoAte) return;
+        // Fila limitada: se o reconhecimento atrasar, descarta o som
+        // velho em vez de acumular minutos de atraso.
+        if (trechosPendentes.get() > 60) return;
+        final byte[] copia = Dublagem.amplificar(pcm, bytes);
+        final int tamanho = bytes;
+        long agoraStatus = System.currentTimeMillis();
+        if (agoraStatus - ultimoStatusSomEm > 1500
+                && estadoDublagem.startsWith("ouvindo")) {
+            ultimoStatusSomEm = agoraStatus;
+            int nivel = Dublagem.nivelPercentual(pcm, bytes);
+            atualizarStatusDublagem("ouvindo o vídeo (som " + nivel + "%)"
+                    + (nivel == 0
+                            ? " — som mudo: suba o volume do vídeo/aparelho"
+                            : "")
+                    + (volumeAparelhoBaixo()
+                            ? " — volume do aparelho zerado/baixinho, suba para ouvir a dublagem"
+                            : ""), null);
+        }
+        trechosPendentes.incrementAndGet();
+        fioReconhecimento.execute(() -> {
+            try {
+                long agora = System.currentTimeMillis();
+                double soma = 0;
+                for (int i = 0; i + 1 < tamanho; i += 2) {
+                    int v = (copia[i] & 0xFF) | (copia[i + 1] << 8);
+                    soma += Math.abs(v);
+                }
+                boolean temSom = tamanho > 0 && soma / (tamanho / 2) > 120;
+                if (temSom) {
+                    if (trechoInicioEm == 0) trechoInicioEm = agora;
+                    ultimoSomEm = agora;
+                    if (trechoPcm.size() < 16000 * 2 * 6)
+                        trechoPcm.write(copia, 0, tamanho);
+                }
+                long falando = trechoInicioEm == 0 ? 0 : agora - trechoInicioEm;
+                long silencio = ultimoSomEm == 0 ? 0 : agora - ultimoSomEm;
+                boolean fechar = Dublagem.deveFecharTrecho(falando, silencio);
+                if (modoAutomatico()) {
+                    // 2.0.39: o mesmo som vai para cada reconhecedor;
+                    // no fim do trecho, vence o idioma com maior
+                    // confiança. Português detectado = pausa.
+                    for (org.vosk.Recognizer rec
+                            : reconhecedoresAuto.values())
+                        rec.acceptWaveForm(copia, tamanho);
+                    if (!fechar) return;
+                    String melhorTexto = ""; String melhorIdioma = "";
+                    double melhorPontos = 0;
+                    for (Map.Entry<String, org.vosk.Recognizer> e
+                            : reconhecedoresAuto.entrySet()) {
+                        JSONObject r = new JSONObject(
+                                e.getValue().getFinalResult());
+                        String texto = r.optString("text");
+                        JSONArray palavras = r.optJSONArray("result");
+                        double somaConf = 0; int nConf = 0;
+                        if (palavras != null)
+                            for (int i = 0; i < palavras.length(); i++) {
+                                somaConf += palavras.optJSONObject(i)
+                                        .optDouble("conf", 0);
+                                nConf++;
+                            }
+                        double pontos = Dublagem.pontuarReconhecimento(
+                                texto, nConf == 0 ? 0 : somaConf / nConf);
+                        if (pontos > melhorPontos) {
+                            melhorPontos = pontos;
+                            melhorTexto = texto;
+                            melhorIdioma = e.getKey();
+                        }
+                    }
+                    byte[] trecho = trechoPcm.toByteArray();
+                    trechoPcm.reset();
+                    trechoInicioEm = 0;
+                    if (melhorTexto.trim().isEmpty()
+                            || melhorPontos < 0.25) return;
+                    ultimoIdiomaDetectado = melhorIdioma;
+                    if (melhorIdioma.equals("pt")) {
+                        atualizarStatusDublagem(
+                                "idioma detectado: português — "
+                                + "dublagem em pausa", null);
+                        return;
+                    }
+                    double tom = Dublagem.estimarTomHz(
+                            trecho, trecho.length, 16000);
+                    atualizarStatusDublagem("reconheceu em "
+                            + Dublagem.nomeIdioma(melhorIdioma)
+                            + ", traduzindo…", null);
+                    final String textoFinal = melhorTexto;
+                    final String idiomaFinal = melhorIdioma;
+                    uiSeguro(() -> dublarFala(textoFinal,
+                            idiomaFinal, tom, false));
+                    return;
+                }
+                if (reconhecedorVosk == null) return;
+                boolean fechou = reconhecedorVosk.acceptWaveForm(copia, tamanho);
+                if (fechou || fechar) {
+                    String json = fechou ? reconhecedorVosk.getResult()
+                            : reconhecedorVosk.getFinalResult();
+                    String texto = new JSONObject(json).optString("text");
+                    byte[] trecho = trechoPcm.toByteArray();
+                    trechoPcm.reset();
+                    trechoInicioEm = 0;
+                    if (!texto.trim().isEmpty()) {
+                        ultimoIdiomaDetectado = idiomaReconhecimento;
+                        double tom = Dublagem.estimarTomHz(
+                                trecho, trecho.length, 16000);
+                        atualizarStatusDublagem("reconheceu a fala, traduzindo…", null);
+                        uiSeguro(() -> dublarFala(texto,
+                                idiomaReconhecimento, tom, false));
+                    }
+                }
+            } catch (Throwable e) {
+                atualizarStatusDublagem("reconhecimento falhou",
+                        e.getMessage() == null ? "erro no reconhecedor"
+                                : e.getMessage());
+            } finally {
+                trechosPendentes.decrementAndGet();
+            }
+        });
     }
 
 
@@ -6913,6 +8354,20 @@ public class MainActivity extends Activity {
             }
             return;
         }
+        if (pedido == REQ_CAPTURA_DUBLAGE) {
+            if (resultado == RESULT_OK && dados != null && dublagemLigada)
+                iniciarCapturaDublagem(resultado, dados);
+            else if (dublagemLigada) {
+                capturaUltimaTentativaEm = System.currentTimeMillis();
+                atualizarStatusDublagem("sem a escuta do som",
+                        "o Permitir não foi tocado; desligue e ligue para tentar de novo");
+                Toast.makeText(this,
+                    "Sem o \"Permitir\", a dublagem só funciona em vídeo "
+                    + "com legenda. Ligue de novo para tentar outra vez.",
+                    Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
         if (pedido == REQ_DESBLOQUEIO) {
             if (resultado == RESULT_OK && aposDesbloqueio != null) aposDesbloqueio.run();
             aposDesbloqueio = null;
@@ -7027,6 +8482,19 @@ public class MainActivity extends Activity {
             for (int r : resultados) if (r != PackageManager.PERMISSION_GRANTED) tudo = false;
             if (tudo) retornoPermissaoAndroid.grant(); else retornoPermissaoAndroid.reject();
             retornoPermissaoAndroid = null;
+        }
+        if (pedido == REQ_MIC_DUBLAGE) {
+            if (resultados.length > 0
+                    && resultados[0] == PackageManager.PERMISSION_GRANTED)
+                prepararCapturaDublagem(true);
+            else {
+                capturaUltimaTentativaEm = System.currentTimeMillis();
+                atualizarStatusDublagem("sem a permissão que o Android pede",
+                        "permissão negada; desligue e ligue para tentar de novo");
+                Toast.makeText(this, "Sem a permissão que o Android pede, "
+                    + "não dá para ouvir o som do vídeo. A dublagem segue "
+                    + "só pela legenda.", Toast.LENGTH_LONG).show();
+            }
         }
         if (pedido == REQ_CAMERA_SITE) {
             boolean tudo = resultados.length > 0;

@@ -5,7 +5,7 @@ brasileiro, baseado no motor **GeckoView** (o motor do Firefox, da Mozilla).
 Feito para quem quer navegar sem complicação: barra de baixo perto do polegar,
 atalhos na página inicial, mini aplicativos e privacidade de verdade.
 
-**Versão 2.0.32** (30/12/2026) · Android 8.0 ou mais novo · pacote
+**Versão 2.0.42** (30/12/2026) · Android 8.0 ou mais novo · pacote
 `br.lucas.navegadordinamico`
 
 ## Para que serve

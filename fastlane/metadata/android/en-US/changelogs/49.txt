@@ -1,0 +1,1 @@
+Portuguese dubbing for any site: automatic language detection (English, Spanish and Portuguese built in), built-in Portuguese voice, original audio ducked during dubbed speech and pinnable Firefox extensions. Hardened startup, no error screen.

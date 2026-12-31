@@ -123,6 +123,7 @@ public final class RegistroErro {
         Thread.setDefaultUncaughtExceptionHandler((thread, erro) -> {
             try {
                 gravar(app, erro);
+                modoSeguroSeRepetir(app);
             } catch (Throwable ignorado) { }
             if (erroDeBibliotecaTerceiros(erro) || erroDoMotor(erro)) {
                 // Biblioteca de terceiros ou motor em tarefa de fundo:
@@ -192,8 +193,95 @@ public final class RegistroErro {
         }
     }
 
+    /**
+     * 2.0.35: se cair de novo em menos de 2 minutos, desliga o que
+     * pode estar derrubando na abertura (dublagem lembrada e
+     * extensões fixadas) para quebrar o ciclo de fechamento.
+     */
+    private static void modoSeguroSeRepetir(Context app) {
+        try {
+            android.content.SharedPreferences prefs =
+                    app.getSharedPreferences("navegador_dinamico", Context.MODE_PRIVATE);
+            long agora = System.currentTimeMillis();
+            long anterior = prefs.getLong("ultima_queda_em", 0);
+            prefs.edit().putLong("ultima_queda_em", agora).apply();
+            if (anterior > 0 && agora - anterior < 120000) {
+                prefs.edit()
+                        .putBoolean("dublagem_lembrar", false)
+                        .putBoolean("extensoes_fixadas_mostrar", false)
+                        .apply();
+            }
+        } catch (Throwable ignorado) { }
+    }
+
+    /** Registro completo do último erro, para copiar e mandar. */
+    public static String completo(Context contexto) {
+        try {
+            File f = new File(contexto.getFilesDir(), ARQUIVO);
+            if (!f.exists()) return null;
+            return new String(GerenciadorExtensoes.lerArquivo(f),
+                    StandardCharsets.UTF_8);
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
     public static void apagar(Context contexto) {
         try { new File(contexto.getFilesDir(), ARQUIVO).delete(); }
         catch (Throwable ignorado) { }
+    }
+
+    // ---------- vigia de abertura (2.0.36) ----------
+    // Queda NATIVA do motor (libxul/libnss3) mata o processo sem passar
+    // por nenhum tratador Java: o modo seguro antigo nunca disparava.
+    // O vigia grava "abertura pendente" (commit, síncrono) ao abrir e
+    // limpa quando a abertura se mostra estável. Se a próxima abertura
+    // encontra a marca, a anterior caiu. Duas quedas seguidas ligam o
+    // modo seguro de verdade (sem extensões, sem dublagem, sem
+    // restaurar abas), com aviso e botão para voltar ao normal.
+
+    /** Lógica pura do vigia, testável: devolve {falhas, modoSeguro?1:0}. */
+    public static int[] decidirAbertura(int falhasAnteriores, boolean pendente,
+                                        boolean jaSeguro) {
+        int falhas = pendente ? falhasAnteriores + 1 : 0;
+        boolean seguro = jaSeguro || falhas >= 2;
+        return new int[]{falhas, seguro ? 1 : 0};
+    }
+
+    /** Chamar no começo da abertura. Devolve true se é modo seguro. */
+    public static boolean aoAbrir(android.content.SharedPreferences prefs) {
+        try {
+            boolean pendente = prefs.getBoolean("abertura_pendente", false);
+            int falhas = prefs.getInt("aberturas_falhas_seguidas", 0);
+            boolean jaSeguro = prefs.getBoolean("modo_seguro", false);
+            int[] d = decidirAbertura(falhas, pendente, jaSeguro);
+            prefs.edit()
+                    .putInt("aberturas_falhas_seguidas", d[0])
+                    .putBoolean("modo_seguro", d[1] == 1)
+                    .putBoolean("abertura_pendente", true)
+                    .commit();
+            return d[1] == 1;
+        } catch (Throwable e) { return false; }
+    }
+
+    /** Abertura estável (45 s aberto ou saída limpa): zera o vigia. */
+    public static void aberturaEstavel(android.content.SharedPreferences prefs) {
+        try {
+            prefs.edit()
+                    .putBoolean("abertura_pendente", false)
+                    .putInt("aberturas_falhas_seguidas", 0)
+                    .commit();
+        } catch (Throwable ignorado) { }
+    }
+
+    /** Botão "voltar ao normal": desliga o modo seguro e zera o vigia. */
+    public static void sairModoSeguro(android.content.SharedPreferences prefs) {
+        try {
+            prefs.edit()
+                    .putBoolean("modo_seguro", false)
+                    .putBoolean("abertura_pendente", false)
+                    .putInt("aberturas_falhas_seguidas", 0)
+                    .commit();
+        } catch (Throwable ignorado) { }
     }
 }

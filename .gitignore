@@ -7,3 +7,8 @@ app/build/
 *.apk
 *.aab
 *.idsig
+
+# Modelos de fala/voz pesados (baixados ou embutidos no APK, fora do repo)
+app/src/main/assets/modelos/
+app/src/main/assets/voz/
+*.zip

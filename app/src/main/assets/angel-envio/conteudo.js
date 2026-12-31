@@ -178,7 +178,7 @@
 
   // Sinais da conversa com ele mesmo no WhatsApp Web em português/inglês.
   // Formato real visto no celular do Lucas (28/12/2026 22:49): a conversa
-  // fixada aparece como "@usuario (você)" — nome truncado com
+  // fixada aparece como "@lucasdssoa... (você)" — nome truncado com
   // reticências e "(você)" no fim. A 2.0.12 só aceitava "Você" sozinho,
   // por isso não clicou. Agora o "(você)" no fim do nome é o sinal.
   function normalizar(texto) {
@@ -192,18 +192,18 @@
     "mensagem para si mesmo", "conversa com voce mesmo",
     "mensagem para voce mesma", "conversa com voce mesma",
     // Subtítulo real do cabeçalho no print de 29/12/2026 00:10:
-    // "@usuario (você)" / "Mensagens para mim".
+    // "@lucasdss... (você)" / "Mensagens para mim".
     "mensagens para mim", "mensagem para mim", "messages to myself"
   ];
 
   // Um nome é dele mesmo quando é "Você"/"You" sozinho ou termina em
-  // "(você)"/"(you)", com ou sem reticências antes: "@usuario (você)".
+  // "(você)"/"(you)", com ou sem reticências antes: "@lucasdssoa... (você)".
   function nomeEhEuMesmo(nome) {
     var n = normalizar(nome);
     if (!n || n.length > 200) return false;
     if (n === "voce" || n === "you" || n === "(voce)" || n === "(you)") return true;
     if (/(^|\s)\((voce|you)\)$/.test(n)) return true;
-    // Rótulo juntado com data/prévia: "@usuario (você)
+    // Rótulo juntado com data/prévia: "@lucasdsssoa... (você)
     // quinta-feira https://..." — (você) no meio, rótulo curto.
     if (n.length <= 200 && /\s\((voce|you)\)(\s|$)/.test(n)) return true;
     for (var i = 0; i < SINAIS_EU_MESMO.length; i++) {
@@ -252,7 +252,7 @@
     for (var j = 0; j < comTitulo.length; j++) {
       if (nomeEhEuMesmo(tituloDe(comTitulo[j]))) return true;
     }
-    // Nome visível curto terminando em "(você)": "@usuario (você)".
+    // Nome visível curto terminando em "(você)": "@lucasdssoa... (você)".
     var spans = el.querySelectorAll("span");
     for (var k = 0; k < spans.length; k++) {
       var t = textoDe(spans[k]);
@@ -770,7 +770,7 @@
         // carregar as conversas já vai direto").
         progresso("conversas carregadas, indo direto para a sua…");
         // 2) Acha a conversa com ele mesmo, inclusive
-        //    no formato "@usuario (você)"; se não estiver na
+        //    no formato "@lucasdssoa... (você)"; se não estiver na
         //    lista visível, procura na busca e confere o sinal.
         var linha = await procurarComPaciencia(function () { return acharConversaEuMesmo(destino); }, 3000);
         if (!linha) {

@@ -18,16 +18,15 @@
   var ligado = false;
   var volumeOriginal = 0.15;
   var reconhecerAudio = false;
+  var capturaAtiva = false;
   var videoAtual = null;
   var volumeGuardado = null;
   var ultimaLegenda = "";
   var porta = null;
-  var contextoAudio = null;
-  var fonteAudio = null;
-  var processador = null;
   var avisouSemLegenda = false;
-  var avisouProtegido = false;
-  var amostrasSilencio = 0;
+  var ultimoEstadoVideo = "";
+  var ultimoPreparado = null;
+  var ccClicadoPara = null;
 
   function enviar(msg) {
     try {
@@ -42,8 +41,11 @@
       if (!cmd) return;
       if (typeof cmd.volumeOriginal === "number") volumeOriginal = cmd.volumeOriginal;
       reconhecerAudio = !!cmd.reconhecerAudio;
+      capturaAtiva = !!cmd.capturaAtiva;
       if (cmd.comando === "ligar") ligar();
       else if (cmd.comando === "desligar") desligar();
+      else if (cmd.comando === "abaixarOriginal") abaixarOriginal();
+      else if (cmd.comando === "restaurarOriginal") restaurarOriginal();
       else if (cmd.comando === "pausarPortugues") {
         // Vídeo já em português: som original de volta, sem dublar.
         restaurarVolume();
@@ -56,7 +58,7 @@
     var melhor = null, melhorArea = 0;
     for (var i = 0; i < videos.length; i++) {
       var r = videos[i].getBoundingClientRect();
-      var area = r.width * r.height;
+      var area = r.width * r.height * (videos[i].paused ? 1 : 4);
       if (area > melhorArea) { melhorArea = area; melhor = videos[i]; }
     }
     return melhor;
@@ -64,41 +66,81 @@
 
   function avisarVideo() {
     var v = maiorVideo();
+    var estado = (!!v) + "|" + !!(v && !v.paused);
+    if (estado === ultimoEstadoVideo) return;
+    ultimoEstadoVideo = estado;
     enviar({ tipo: "video", temVideo: !!v, tocando: !!(v && !v.paused) });
   }
-  setInterval(avisarVideo, 3000);
+  // 2.0.35: leve de propósito. Antes avisava a cada 3 s em todos
+  // os quadros de todos os sites e repreparava sem parar; agora só
+  // avisa quando muda e só reprepara se o vídeo trocar.
+  setInterval(function () {
+    avisarVideo();
+    if (ligado && maiorVideo() !== ultimoPreparado) preparar();
+  }, 5000);
   document.addEventListener("play", function () { avisarVideo(); if (ligado) preparar(); }, true);
-  document.addEventListener("pause", function () {
-    enviar({ tipo: "pausou" });
+  document.addEventListener("pause", function (ev) {
+    // Só a pausa do vídeo principal para a dublagem; pausa de
+    // anúncio ou de outro quadro não corta a fala.
+    if (!videoAtual || ev.target === videoAtual) enviar({ tipo: "pausou" });
   }, true);
 
   function ligar() {
     ligado = true;
     ultimaLegenda = "";
     avisouSemLegenda = false;
-    avisouProtegido = false;
+    ultimoPreparado = null;
+    // 2.0.38: reavisa o vídeo tocando. Sem isto, vídeo que já
+    // estava tocando antes de ligar não gerava aviso novo (o
+    // estado era igual ao anterior) e a escuta nunca começava.
+    ultimoEstadoVideo = "";
+    avisarVideo();
     preparar();
   }
   function desligar() {
     ligado = false;
+    restaurarOriginal();
     restaurarVolume();
-    pararCaptura();
   }
 
   function preparar() {
     var v = maiorVideo();
     if (!v) return;
     videoAtual = v;
-    if (volumeGuardado === null) volumeGuardado = v.volume;
-    v.volume = Math.max(0, Math.min(1, volumeGuardado * volumeOriginal));
     var temLegenda = prepararLegendas(v);
-    if (!temLegenda) {
-      if (reconhecerAudio) iniciarCaptura(v);
-      else if (!avisouSemLegenda) {
-        avisouSemLegenda = true;
-        enviar({ tipo: "semLegenda" });
-      }
+    enviar({ tipo: "legenda", temLegenda: temLegenda });
+    // Só abaixa o som original quando a fonte é a legenda. Quando
+    // quem ouve é a captura do som, abaixar antes deixava a fala
+    // fraca demais para reconhecer (era o defeito principal); o
+    // abaixar durante a fala dublada é feito pelo Android.
+    if (temLegenda) {
+      if (volumeGuardado === null) volumeGuardado = v.volume;
+      v.volume = Math.max(0, Math.min(1, volumeGuardado * volumeOriginal));
+    } else {
+      restaurarVolume();
     }
+    ultimoPreparado = v;
+    if (!temLegenda && !capturaAtiva && !avisouSemLegenda) {
+      avisouSemLegenda = true;
+      enviar({ tipo: "semLegenda" });
+    }
+  }
+  // 2.0.39: ducking de verdade enquanto a voz dublada fala, mesmo
+  // sem legenda. Antes só o foco de áudio do Android tentava
+  // abaixar e o motor ignorava: o original ficava alto e a
+  // dublagem sumia no meio (reclamação do Lucas 30/12 21:25).
+  var volumeAntesDuck = null;
+  function abaixarOriginal() {
+    var v = maiorVideo() || videoAtual;
+    if (!v) return;
+    if (volumeAntesDuck === null) volumeAntesDuck = v.volume;
+    v.volume = Math.max(0, Math.min(1,
+      volumeAntesDuck * volumeOriginal));
+  }
+  function restaurarOriginal() {
+    var v = maiorVideo() || videoAtual;
+    if (v && volumeAntesDuck !== null) v.volume = volumeAntesDuck;
+    volumeAntesDuck = null;
   }
   function restaurarVolume() {
     if (videoAtual && volumeGuardado !== null) videoAtual.volume = volumeGuardado;
@@ -114,6 +156,8 @@
         if (faixa.kind !== "subtitles" && faixa.kind !== "captions") continue;
         achou = true;
         if (faixa.mode === "disabled") faixa.mode = "hidden";
+        if (faixa.__dinamicoDublagem) continue;
+        faixa.__dinamicoDublagem = true;
         (function (f) {
           f.addEventListener("cuechange", function () {
             if (!ligado || !f.activeCues || f.activeCues.length === 0) return;
@@ -125,9 +169,23 @@
         })(faixa);
       }
     } catch (e) { /* sem faixa de texto */ }
-    // YouTube: a legenda aparece desenhada na tela.
+    // YouTube: a legenda aparece desenhada na tela. Só conta como
+    // legenda se o botão CC existe, está disponível e ligado;
+    // vídeo sem legenda nenhuma não pode fingir que tem.
     if (location.hostname.indexOf("youtube.") >= 0) {
-      achou = true;
+      try {
+        var botaoCc = document.querySelector(".ytp-subtitles-button");
+        if (botaoCc && !botaoCc.disabled
+            && botaoCc.getAttribute("aria-disabled") !== "true") {
+          if (botaoCc.getAttribute("aria-pressed") === "false"
+              && ccClicadoPara !== v) {
+            ccClicadoPara = v;
+            botaoCc.click();
+          }
+          achou = botaoCc.getAttribute("aria-pressed") === "true"
+            || document.querySelectorAll(".ytp-caption-segment").length > 0;
+        }
+      } catch (e) { /* sem botao de legenda */ }
       observarLegendaYoutube();
     }
     return achou;
@@ -144,73 +202,42 @@
       for (var i = 0; i < partes.length; i++) texto += " " + partes[i].textContent;
       mandarFala(texto, "en");
     });
-    observadorYt.observe(document.body, { childList: true, subtree: true, characterData: true });
+    var alvo = document.querySelector(".ytp-caption-window-container")
+      || document.body;
+    observadorYt.observe(alvo, { childList: true, subtree: true, characterData: true });
   }
 
+  var falaPendente = "";
+  var idiomaPendente = "en";
+  var relogioFala = null;
   function mandarFala(texto, idioma) {
     texto = (texto || "").replace(/\s+/g, " ").trim();
     if (!texto || texto === ultimaLegenda) return;
-    ultimaLegenda = texto;
-    enviar({ tipo: "fala", texto: texto, idioma: idioma || "en" });
+    // A legenda do YouTube cresce palavra por palavra: espera ela
+    // firmar (650 ms) para mandar a frase inteira, em vez de
+    // picotar a dublagem a cada palavra nova.
+    falaPendente = texto;
+    idiomaPendente = idioma || "en";
+    if (relogioFala) clearTimeout(relogioFala);
+    relogioFala = setTimeout(function () {
+      relogioFala = null;
+      if (!ligado || !falaPendente || falaPendente === ultimaLegenda) return;
+      ultimaLegenda = falaPendente;
+      enviar({ tipo: "fala", texto: falaPendente, idioma: idiomaPendente });
+      falaPendente = "";
+    }, 650);
   }
 
-  // Sem legenda: captura o som do próprio vídeo para reconhecer no aparelho.
-  function iniciarCaptura(v) {
-    if (contextoAudio) return;
-    try {
-      contextoAudio = new (window.AudioContext || window.webkitAudioContext)();
-      fonteAudio = contextoAudio.createMediaElementSource(v);
-      processador = contextoAudio.createScriptProcessor(4096, 1, 1);
-      var ganho = contextoAudio.createGain();
-      ganho.gain.value = volumeOriginal;
-      fonteAudio.connect(processador);
-      fonteAudio.connect(ganho);
-      ganho.connect(contextoAudio.destination);
-      processador.connect(contextoAudio.destination);
-      var taxa = contextoAudio.sampleRate;
-      processador.onaudioprocess = function (ev) {
-        if (!ligado || !videoAtual || videoAtual.paused) return;
-        var entrada = ev.inputBuffer.getChannelData(0);
-        var soma = 0;
-        for (var i = 0; i < entrada.length; i++) soma += Math.abs(entrada[i]);
-        var media = soma / entrada.length;
-        if (media < 0.0005) {
-          amostrasSilencio++;
-          // Vídeo tocando mas som mudo na captura: site protege o áudio.
-          if (amostrasSilencio > 60 && !avisouProtegido) {
-            avisouProtegido = true;
-            enviar({ tipo: "audioProtegido" });
-          }
-          return;
-        }
-        amostrasSilencio = 0;
-        enviar({ tipo: "audio", pcm: paraPcm16k(entrada, taxa) });
-      };
-    } catch (e) {
-      if (!avisouProtegido) {
-        avisouProtegido = true;
-        enviar({ tipo: "audioProtegido" });
-      }
-    }
-  }
-  function pararCaptura() {
-    try { if (processador) processador.disconnect(); } catch (e) {}
-    try { if (fonteAudio) fonteAudio.disconnect(); } catch (e) {}
-    try { if (contextoAudio) contextoAudio.close(); } catch (e) {}
-    processador = null; fonteAudio = null; contextoAudio = null;
-  }
-  function paraPcm16k(entrada, taxa) {
-    var passo = taxa / 16000;
-    var saida = new Int16Array(Math.floor(entrada.length / passo));
-    for (var i = 0; i < saida.length; i++) {
-      var amostra = entrada[Math.floor(i * passo)];
-      amostra = Math.max(-1, Math.min(1, amostra));
-      saida[i] = amostra * 32767;
-    }
-    var bytes = new Uint8Array(saida.buffer);
-    var binario = "";
-    for (var j = 0; j < bytes.length; j += 8192)
-      binario += String.fromCharCode.apply(null, bytes.subarray(j, j + 8192));
-    return btoa(binario);
-  }
+})();
+// 2.0.41: o XVideos borra título/etiquetas por conta própria
+// (print do Lucas 30/12 22:20, resto do texto nítido). Não é
+// filtro nosso; aqui a gente desfaz o blur do site só nele.
+(function () {
+  try {
+    if (location.hostname.indexOf("xvideos.") < 0) return;
+    var estilo = document.createElement("style");
+    estilo.textContent = "*{filter:none!important;-webkit-filter:none!important}"
+      + ".blur,.blurred,[class*=blur]{filter:none!important;text-shadow:none!important}";
+    (document.head || document.documentElement).appendChild(estilo);
+  } catch (e) { /* sem estilo: página como o site mandou */ }
 })();

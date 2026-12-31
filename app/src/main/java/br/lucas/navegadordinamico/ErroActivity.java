@@ -62,7 +62,9 @@ public class ErroActivity extends Activity {
                 ClipboardManager cm =
                         (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
                 if (cm != null) {
-                    cm.setPrimaryClip(ClipData.newPlainText("erro", resumo));
+                    String completo = RegistroErro.completo(this);
+                    cm.setPrimaryClip(ClipData.newPlainText("erro",
+                            completo != null ? completo : resumo));
                     Toast.makeText(this, "Registro copiado. Cole na conversa com a Angel.",
                             Toast.LENGTH_LONG).show();
                 }

@@ -891,7 +891,7 @@ avisar("procurando a conversa com " + destinoRotulo() + "…");
         if (n.endsWith("(voce)") || n.endsWith("(you)")) return true;
         // 2.0.18: na árvore de acessibilidade o rótulo da linha e do
         // cabeçalho vem juntado com data e prévia, ex.:
-        // "@usuario (você) quinta-feira https://github.com/..."
+        // "@lucasdsssoa... (você) quinta-feira https://github.com/..."
         // — o "(você)" fica no meio, não no fim. Vale como sinal em
         // rótulo curto de linha/cabeçalho (quem chama limita o
         // tamanho e a posição na tela).

@@ -1,0 +1,1 @@
+Dublagem em português de qualquer site: reconhece o idioma automaticamente (inglês, espanhol e português embutidos), voz em português embutida, som original abaixado durante a fala dublada e extensões do Firefox fixáveis na tela. Abertura reforçada, sem tela de erro.
